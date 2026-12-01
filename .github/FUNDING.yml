@@ -1,0 +1,10 @@
+# Shows the "Sponsor" button on the GitHub repository page.
+# See https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository
+
+github: yuseferi
+
+# Add more channels here as they become available, for example:
+# ko_fi: your-handle
+# buy_me_a_coffee: your-handle
+# open_collective: your-collective
+# custom: ["https://example.com/donate"]

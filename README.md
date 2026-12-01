@@ -18,13 +18,14 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](./tsconfig.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](./CONTRIBUTING.md)
+[![Sponsor](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/yuseferi)
 
 Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and register them in OpenCode.
 **No model lists to hand-maintain. No restart loops. No surprises.**
 
 <img src="https://raw.githubusercontent.com/yuseferi/opencode-litellm/main/assets/architecture.svg" alt="How opencode-litellm works: OpenCode registers discovered LiteLLM models through the provider API and refreshes its provider registry from a disk cache" width="100%" />
 
-[Quickstart](#-quickstart) · [Configuration](#%EF%B8%8F-configuration) · [How it works](#-how-it-works) · [FAQ](#-faq) · [Contributing](./CONTRIBUTING.md)
+[Quickstart](#-quickstart) · [Configuration](#%EF%B8%8F-configuration) · [How it works](#-how-it-works) · [FAQ](#-faq) · [Contributing](./CONTRIBUTING.md) · [Sponsor](#-sponsor)
 
 </div>
 
@@ -46,9 +47,9 @@ Maintaining a `models` block in `opencode.json` for every model your LiteLLM pro
 
 ## 🚀 Quickstart
 
-After a V2-compatible release is published, install the plugin from the CLI
-and configure the shared background service. If your OpenCode 2 executable is
-named `opencode2`, use it in place of `opencode` below.
+Install the plugin from the CLI and configure the shared background service.
+If your OpenCode 2 executable is named `opencode2`, use it in place of
+`opencode` below.
 
 ```bash
 opencode plugin add opencode-plugin-litellm
@@ -57,10 +58,6 @@ opencode service set env LITELLM_API_KEY YOUR_API_KEY
 ```
 
 Then open OpenCode and select a discovered model under `litellm/...`.
-
-> **RFC status:** OpenCode 2 support is not yet included in the published npm
-> package. For now, `plugin add` installs the previous release, not this RFC
-> implementation.
 
 For a local LiteLLM proxy on port 4000, the base URL can be omitted and the
 plugin will detect it automatically. The [configuration section](#%EF%B8%8F-configuration)
@@ -790,6 +787,17 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the full contributor workflow.
 
 Have an idea? [Open an issue](https://github.com/yuseferi/opencode-litellm/issues/new).
 
+## 💖 Sponsor
+
+This plugin is free, MIT-licensed, and stays that way. If it saves you time, you can
+support its maintenance through **[GitHub Sponsors](https://github.com/sponsors/yuseferi)** —
+one-off or recurring, cancel anytime.
+
+[![Sponsor yuseferi on GitHub Sponsors](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/yuseferi)
+
+Not in a position to sponsor? A ⭐ on [GitHub](https://github.com/yuseferi/opencode-litellm),
+a bug report, or a PR helps just as much.
+
 ## 🙏 Acknowledgements
 
 Inspired by [`opencode-lmstudio`](https://github.com/agustif/opencode-lmstudio) by [@agustif](https://github.com/agustif) — the architectural blueprint for OpenCode model-discovery plugins.
@@ -804,6 +812,6 @@ Built on top of [LiteLLM](https://github.com/BerriAI/litellm) by the [BerriAI](h
 
 <div align="center">
 
-If this project saved you time, consider giving it a ⭐ on [GitHub](https://github.com/yuseferi/opencode-litellm).
+If this project saved you time, consider giving it a ⭐ on [GitHub](https://github.com/yuseferi/opencode-litellm) or [sponsoring its development](https://github.com/sponsors/yuseferi).
 
 </div>
