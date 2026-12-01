@@ -27,6 +27,8 @@ Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and reg
 
 [Quickstart](#-quickstart) · [Configuration](#%EF%B8%8F-configuration) · [How it works](#-how-it-works) · [FAQ](#-faq) · [Contributing](./CONTRIBUTING.md) · [Sponsor](#-sponsor)
 
+**Enjoying the plugin? [⭐ Star the repo](https://github.com/yuseferi/opencode-litellm)** — stars are how other OpenCode users find it.
+
 </div>
 
 > **npm package:** `opencode-plugin-litellm` &nbsp;·&nbsp; **GitHub repo:** `yuseferi/opencode-litellm`
@@ -795,8 +797,7 @@ one-off or recurring, cancel anytime.
 
 [![Sponsor yuseferi on GitHub Sponsors](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/yuseferi)
 
-Not in a position to sponsor? A ⭐ on [GitHub](https://github.com/yuseferi/opencode-litellm),
-a bug report, or a PR helps just as much.
+Not in a position to sponsor? A bug report or a PR helps just as much.
 
 ## 🙏 Acknowledgements
 
@@ -807,11 +808,3 @@ Built on top of [LiteLLM](https://github.com/BerriAI/litellm) by the [BerriAI](h
 ## 📄 License
 
 [MIT](./LICENSE) © [Yusef Mohamadi](https://github.com/yuseferi)
-
----
-
-<div align="center">
-
-If this project saved you time, consider giving it a ⭐ on [GitHub](https://github.com/yuseferi/opencode-litellm) or [sponsoring its development](https://github.com/sponsors/yuseferi).
-
-</div>
