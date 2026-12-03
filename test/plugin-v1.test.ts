@@ -117,6 +117,95 @@ describe('OpenCode 1 config hook', () => {
     return config
   }
 
+  function mockSplitProxy(options: { modelsOk: boolean }): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url === 'https://management.llm.example.com/v1/model/info') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                model_name: 'gpt-5',
+                model_info: {
+                  mode: 'chat',
+                  max_input_tokens: 1000,
+                  max_output_tokens: 100,
+                  reasoning_effort_levels: ['low', 'medium', 'high'],
+                  supports_reasoning: true,
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (options.modelsOk && url === 'https://llm.example.com/v1/models') {
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }] }), { status: 200 })
+      }
+      return new Response('not found', { status: 404, statusText: 'Not Found' })
+    })
+    globalThis.fetch = fetchMock as typeof fetch
+    return fetchMock
+  }
+
+  async function runSplitHost(extraOptions: Record<string, unknown> = {}): Promise<ProviderConfig> {
+    const plugin = await LiteLLMPlugin({ client: { app: { log: vi.fn(async () => {}) } } } as never)
+    const config: OpenCodeConfig = {
+      provider: {
+        litellm: {
+          npm: '@ai-sdk/openai-compatible',
+          name: 'LiteLLM (proxy)',
+          options: {
+            baseURL: 'https://llm.example.com/v1',
+            apiKey: 'example-key',
+            managementBaseURL: 'https://management.llm.example.com',
+            ...extraOptions,
+          },
+          models: {},
+        },
+      },
+    }
+    await plugin.config!(config as never)
+    return config.provider.litellm
+  }
+
+  it('reads reasoning efforts from a separate management host', async () => {
+    useIsolatedState()
+    const fetchMock = mockSplitProxy({ modelsOk: true })
+    const provider = await runSplitHost()
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://management.llm.example.com/v1/model/info',
+      expect.anything(),
+    )
+    expect(Object.keys((provider.models?.['gpt-5'] as { variants: object }).variants)).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+  })
+
+  it('builds the model list from model info when the models endpoint fails', async () => {
+    useIsolatedState()
+    mockSplitProxy({ modelsOk: false })
+    const provider = await runSplitHost()
+
+    expect(provider.models?.['gpt-5']).toMatchObject({
+      limit: { context: 1000, output: 100 },
+      variants: { low: { reasoningEffort: 'low' } },
+    })
+  })
+
+  it('does not reuse a cache built without the management host', async () => {
+    useIsolatedState()
+    const bare = buildCacheKey('litellm', 'https://llm.example.com', {}, {}, {}, 'example-key')
+    writeModelCache(bare, { 'gpt-5': { name: 'GPT-5' } }, [], {}, {})
+    mockSplitProxy({ modelsOk: true })
+    const provider = await runSplitHost()
+
+    expect(provider.models?.['gpt-5']).toHaveProperty('variants')
+  })
+
   it('applies modelNameTemplate to discovered models and leaves curated names alone', async () => {
     useIsolatedState()
     const baseURL = 'http://127.0.0.1:45559/v1'

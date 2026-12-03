@@ -166,6 +166,18 @@ describe('buildCacheKey', () => {
     ).toBe(KEY)
   })
 
+  it('isolates the key by management host and endpoint paths', () => {
+    const plain = buildCacheKey('litellm', 'http://localhost:4000', {}, {})
+    const managed = (endpoints: Record<string, string>) =>
+      buildCacheKey('litellm', 'http://localhost:4000', {}, {}, {}, undefined, endpoints)
+    expect(buildCacheKey('litellm', 'http://localhost:4000', {}, {}, {}, undefined, {})).toBe(plain)
+    const host = managed({ managementBaseURL: 'https://management.llm.example.com' })
+    expect(host).not.toBe(plain)
+    expect(host).toBe(managed({ managementBaseURL: 'https://management.llm.example.com' }))
+    expect(managed({ modelInfoEndpoint: '/custom/info' })).not.toBe(host)
+    expect(managed({ modelsEndpoint: '/custom/models' })).not.toBe(managed({ modelInfoEndpoint: '/custom/models' }))
+  })
+
   it('isolates the key by credential fingerprint', () => {
     // Regression for the CodeRabbit review finding: a model list cached with
     // one credential must never be served to another — keys expose different

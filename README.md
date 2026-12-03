@@ -409,6 +409,35 @@ If your LiteLLM proxy is behind Cloudflare Access or another gateway that requir
 
 These headers are included in every request the plugin makes during model discovery (health check and `/v1/models`). To obtain a Cloudflare Access Service Token, follow the [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/).
 
+### Separate management host and custom endpoints
+
+Some deployments serve the OpenAI-compatible API and the management API (`/v1/model/info`) from different hosts. Without the info response the plugin only sees bare model ids, so reasoning effort variants and capability flags are missing. Point discovery at the right places:
+
+```jsonc
+{
+  "provider": {
+    "litellm": {
+      "options": {
+        "baseURL": "https://llm.example.com/v1",
+        "managementBaseURL": "https://management.llm.example.com",
+        "modelsEndpoint": "/v1/models",        // optional
+        "modelInfoEndpoint": "/v1/model/info"  // optional
+      }
+    }
+  }
+}
+```
+
+| Setting | Env fallback | Default |
+|---|---|---|
+| `managementBaseURL` | `LITELLM_MANAGEMENT_BASE_URL` | `baseURL` |
+| `modelsEndpoint` | `LITELLM_MODELS_ENDPOINT` | `/v1/models` |
+| `modelInfoEndpoint` | `LITELLM_MODEL_INFO_ENDPOINT` | `/v1/model/info` |
+
+- If the models endpoint fails but the info endpoint answers, the model list is built from the info response.
+- The health check falls back to the info endpoint on the management host.
+- Changing any of these starts a fresh discovery on the next start.
+
 ### Splitting one proxy into multiple providers (`includeModels` / `excludeModels`)
 
 If your LiteLLM catalog mixes naming conventions from different teams or environments (e.g. `prod/*` and `staging/*`), you can point two OpenCode providers at the *same* proxy and have each one surface only its slice:

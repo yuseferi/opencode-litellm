@@ -1,10 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildAPIURL, discoverLiteLLMModelInfo, getRequestTimeoutMs, normalizeBaseURL } from '../src/utils/litellm-api'
+import {
+  buildAPIURL,
+  checkLiteLLMHealth,
+  discoverLiteLLMModelInfo,
+  discoverLiteLLMModels,
+  getRequestTimeoutMs,
+  modelsFromInfoEntries,
+  normalizeBaseURL,
+  readDiscoveryEndpoints,
+} from '../src/utils/litellm-api'
 
 const TIMEOUT_ENV = 'LITELLM_REQUEST_TIMEOUT_MS'
+const ENDPOINT_ENVS = [
+  'LITELLM_MANAGEMENT_BASE_URL',
+  'LITELLM_MODELS_ENDPOINT',
+  'LITELLM_MODEL_INFO_ENDPOINT',
+]
 
 afterEach(() => {
   delete process.env[TIMEOUT_ENV]
+  for (const name of ENDPOINT_ENVS) delete process.env[name]
   vi.unstubAllGlobals()
 })
 
@@ -350,5 +365,109 @@ describe('buildAPIURL', () => {
     expect(buildAPIURL('http://localhost:4000/', '/v1/model/info')).toBe(
       'http://localhost:4000/v1/model/info',
     )
+  })
+})
+
+describe('readDiscoveryEndpoints', () => {
+  it('returns nothing for defaults so cache identity is unchanged', () => {
+    expect(readDiscoveryEndpoints({})).toEqual({})
+    expect(
+      readDiscoveryEndpoints({ modelsEndpoint: '/v1/models', modelInfoEndpoint: '/v1/model/info' }),
+    ).toEqual({})
+  })
+
+  it('reads settings and normalizes the management URL and paths', () => {
+    expect(
+      readDiscoveryEndpoints({
+        managementBaseURL: 'https://management.llm.example.com/v1/',
+        modelsEndpoint: 'models',
+        modelInfoEndpoint: '/model/info',
+      }),
+    ).toEqual({
+      managementBaseURL: 'https://management.llm.example.com',
+      modelsEndpoint: '/models',
+      modelInfoEndpoint: '/model/info',
+    })
+  })
+
+  it('falls back to environment variables, with settings winning', () => {
+    process.env.LITELLM_MANAGEMENT_BASE_URL = 'https://env.llm.example.com'
+    process.env.LITELLM_MODELS_ENDPOINT = '/env/models'
+    process.env.LITELLM_MODEL_INFO_ENDPOINT = '/env/info'
+    expect(readDiscoveryEndpoints({ modelsEndpoint: '/custom/models' })).toEqual({
+      managementBaseURL: 'https://env.llm.example.com',
+      modelsEndpoint: '/custom/models',
+      modelInfoEndpoint: '/env/info',
+    })
+  })
+
+  it('ignores non-string and blank values', () => {
+    expect(readDiscoveryEndpoints({ managementBaseURL: 1, modelsEndpoint: '  ' })).toEqual({})
+  })
+})
+
+describe('configurable discovery endpoints', () => {
+  const info = {
+    data: [{ model_name: 'gpt-5', model_info: { mode: 'chat', reasoning_effort_levels: ['low', 'high'] } }],
+  }
+
+  function stubFetch(routes: Record<string, unknown>): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const body = routes[String(input)]
+      return body === undefined
+        ? new Response('not found', { status: 404, statusText: 'Not Found' })
+        : new Response(JSON.stringify(body), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it('fetches model info from the management host', async () => {
+    const fetchMock = stubFetch({ 'https://management.llm.example.com/v1/model/info': info })
+    const map = await discoverLiteLLMModelInfo('https://llm.example.com/v1', 'key', undefined, {
+      managementBaseURL: 'https://management.llm.example.com',
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://management.llm.example.com/v1/model/info',
+      expect.anything(),
+    )
+    expect(map.get('gpt-5')?.supports_reasoning_efforts).toEqual(['low', 'high'])
+  })
+
+  it('uses custom endpoint paths on the model host', async () => {
+    const fetchMock = stubFetch({
+      'https://llm.example.com/custom/models': { data: [{ id: 'gpt-5', object: 'model' }] },
+      'https://llm.example.com/custom/info': info,
+    })
+    const endpoints = { modelsEndpoint: '/custom/models', modelInfoEndpoint: '/custom/info' }
+    expect(await discoverLiteLLMModels('https://llm.example.com', 'key', undefined, endpoints)).toHaveLength(1)
+    expect((await discoverLiteLLMModelInfo('https://llm.example.com', 'key', undefined, endpoints)).has('gpt-5')).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the default paths on the model host', async () => {
+    const fetchMock = stubFetch({ 'https://llm.example.com/v1/model/info': info })
+    await discoverLiteLLMModelInfo('https://llm.example.com', 'key')
+    expect(fetchMock).toHaveBeenCalledWith('https://llm.example.com/v1/model/info', expect.anything())
+  })
+
+  it('health falls back to the info endpoint on the management host', async () => {
+    stubFetch({ 'https://management.llm.example.com/v1/model/info': info })
+    const endpoints = { managementBaseURL: 'https://management.llm.example.com' }
+    expect(await checkLiteLLMHealth('https://llm.example.com', 'key', undefined, endpoints)).toBe(true)
+    expect(await checkLiteLLMHealth('https://llm.example.com', 'key')).toBe(false)
+  })
+
+  it('builds a model list from info entries', () => {
+    expect(
+      modelsFromInfoEntries([
+        { model_name: 'a', model_info: { mode: 'chat', max_input_tokens: 10, max_output_tokens: 5 } },
+        { model_name: 'a', model_info: { mode: 'embedding' } },
+        { model_name: 'b' },
+      ]),
+    ).toEqual([
+      { id: 'a', object: 'model', mode: 'chat', max_input_tokens: 10, max_output_tokens: 5 },
+      { id: 'b', object: 'model' },
+    ])
   })
 })

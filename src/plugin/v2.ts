@@ -27,7 +27,12 @@ import {
   readModelCacheSavedAt,
   writeModelCache,
 } from '../utils/model-cache'
-import { normalizeBaseURL, autoDetectLiteLLM } from '../utils/litellm-api'
+import {
+  normalizeBaseURL,
+  autoDetectLiteLLM,
+  readDiscoveryEndpoints,
+  type DiscoveryEndpoints,
+} from '../utils/litellm-api'
 import { getOpenCodeStoredApiKey } from '../utils/opencode-auth'
 import { sameProxy } from '../utils/sso'
 import { parseModelCapabilities } from '../utils/model-capabilities'
@@ -112,6 +117,7 @@ interface ProviderSource {
   formatModelNames: boolean
   modelNameTemplate?: string
   providerName: string
+  endpoints: DiscoveryEndpoints
   cacheKey: string
   models: Model.Info[]
   /**
@@ -472,6 +478,9 @@ function runtimeSettings(source: ProviderSource): Record<string, unknown> {
     'modelCompatibility',
     'formatModelNames',
     'modelNameTemplate',
+    'managementBaseURL',
+    'modelsEndpoint',
+    'modelInfoEndpoint',
     'providerID',
   ]) {
     delete settings[key]
@@ -580,6 +589,7 @@ async function makeProviderSource(
   // distinguishable.
   const providerName = provider?.name || id
   const naming = { formatModelNames, modelNameTemplate, providerId: id, providerName }
+  const endpoints = readDiscoveryEndpoints(settings)
   // Explicit config beats the URL typed into the dialog, which beats the
   // environment and local port probing.
   const detectedBaseURL = configuredBaseURL
@@ -603,7 +613,7 @@ async function makeProviderSource(
   // the raw key): a credential change starts a fresh discovery instead of
   // serving another credential's cached model list. A sign-in is keyed by its
   // credential id, because its access token rotates on every refresh.
-  const cacheKey = buildCacheKey(id, baseURL, filters, capabilities, naming, (usesConnectionCredential ? connected?.credentialID : undefined) ?? apiKey)
+  const cacheKey = buildCacheKey(id, baseURL, filters, capabilities, naming, (usesConnectionCredential ? connected?.credentialID : undefined) ?? apiKey, endpoints)
   const cacheEntry = readModelCacheEntry(cacheKey)
   let entries = cacheEntry?.models ?? null
   let responsesIds = cacheEntry?.responsesIds ?? []
@@ -619,6 +629,7 @@ async function makeProviderSource(
         filters,
         capabilities,
         naming,
+        endpoints,
       ),
       DISCOVERY_TIMEOUT_MS,
     )
@@ -661,6 +672,7 @@ async function makeProviderSource(
     formatModelNames,
     modelNameTemplate,
     providerName,
+    endpoints,
     cacheKey,
     models: toProviderModels(id, entries ?? {}, {
       providerPackage,
@@ -728,6 +740,7 @@ async function refreshProviderSource(
             providerId: source.id,
             providerName: source.providerName,
           },
+          source.endpoints,
         ),
         DISCOVERY_TIMEOUT_MS,
       )

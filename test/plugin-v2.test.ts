@@ -1000,6 +1000,81 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('reads model info from a separate management host', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-management-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const requested: string[] = []
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      requested.push(url)
+      if (url === 'https://management.llm.example.com/v1/model/info') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                model_name: 'gpt-5',
+                model_info: {
+                  mode: 'chat',
+                  supports_reasoning: true,
+                  reasoning_effort_levels: ['low', 'medium', 'high'],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === 'https://llm.example.com/v1/models') {
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }] }), { status: 200 })
+      }
+      return new Response('not found', { status: 404, statusText: 'Not Found' })
+    })
+
+    const registered: Array<{
+      info: Record<string, unknown>
+      models: Array<Record<string, unknown>>
+    }> = []
+    const editor = {
+      list: () => [],
+      get: () => undefined,
+      add: (entry: { info: Record<string, unknown>; models: Array<Record<string, unknown>> }) => {
+        registered.push(entry)
+      },
+      update: vi.fn(),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+      options: {
+        baseURL: 'https://llm.example.com/v1',
+        apiKey: 'example-api-key',
+        managementBaseURL: 'https://management.llm.example.com',
+      },
+      provider: {
+        list: vi.fn(async () => ({ data: [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+
+    expect(requested).toContain('https://management.llm.example.com/v1/model/info')
+    expect(registered[0].models[0].variants).toEqual([
+      { id: 'low', settings: { reasoningEffort: 'low' } },
+      { id: 'medium', settings: { reasoningEffort: 'medium' } },
+      { id: 'high', settings: { reasoningEffort: 'high' } },
+    ])
+    expect(registered[0].info.settings).not.toHaveProperty('managementBaseURL')
+
+    await cleanup?.()
+  })
+
   it('falls back to the provider id for {provider_name} on an unnamed provider', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-template-fallback-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
