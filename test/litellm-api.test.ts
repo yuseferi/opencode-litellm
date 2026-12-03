@@ -4,6 +4,7 @@ import {
   checkLiteLLMHealth,
   discoverLiteLLMModelInfo,
   discoverLiteLLMModels,
+  fetchLiteLLMModelInfoEntries,
   getRequestTimeoutMs,
   modelsFromInfoEntries,
   normalizeBaseURL,
@@ -469,5 +470,80 @@ describe('configurable discovery endpoints', () => {
       { id: 'a', object: 'model', mode: 'chat', max_input_tokens: 10, max_output_tokens: 5 },
       { id: 'b', object: 'model' },
     ])
+  })
+})
+
+describe('health probe budget', () => {
+  it('makes one request after a network error, not two', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: string) => {
+      calls.push(String(input))
+      throw new Error('ECONNREFUSED')
+    })
+    expect(await checkLiteLLMHealth('http://127.0.0.1:44470', 'key')).toBe(false)
+    // Startup and auto-detection walk several ports, so a second probe here
+    // would double the 3 s budget on every unreachable host.
+    expect(calls).toHaveLength(1)
+  })
+
+  it('stops after a rejected credential instead of retrying the info endpoint', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: string) => {
+      calls.push(String(input))
+      return new Response('{}', { status: 401 })
+    })
+    expect(await checkLiteLLMHealth('http://127.0.0.1:44471', 'key')).toBe(false)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('falls back to the info endpoint when the models path is missing', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: string) => {
+      calls.push(String(input))
+      return String(input).endsWith('/v1/model/info')
+        ? new Response('{"data":[]}', { status: 200 })
+        : new Response('{}', { status: 404 })
+    })
+    expect(await checkLiteLLMHealth('http://127.0.0.1:44472', 'key')).toBe(true)
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('sign-in credential scoping', () => {
+  it('withholds a sign-in token from a management host on another origin', async () => {
+    const headers: Array<Record<string, string>> = []
+    vi.stubGlobal('fetch', async (_input: string, init?: RequestInit) => {
+      headers.push((init?.headers ?? {}) as Record<string, string>)
+      return new Response('{"data":[]}', { status: 200 })
+    })
+
+    await fetchLiteLLMModelInfoEntries(
+      'http://litellm.internal:4000',
+      'sso-access-token',
+      { 'CF-Access-Client-Id': 'service-token' },
+      { managementBaseURL: 'https://management.example.com' },
+      true,
+    )
+    expect(headers[0]?.Authorization).toBeUndefined()
+
+    // The proxy that issued the token still receives it.
+    await fetchLiteLLMModelInfoEntries(
+      'http://litellm.internal:4000',
+      'sso-access-token',
+      undefined,
+      { managementBaseURL: 'http://litellm.internal:4000' },
+      true,
+    )
+    expect(headers[1]?.Authorization).toBe('Bearer sso-access-token')
+
+    // An operator API key is not origin-bound and still travels.
+    await fetchLiteLLMModelInfoEntries(
+      'http://litellm.internal:4000',
+      'operator-key',
+      undefined,
+      { managementBaseURL: 'https://management.example.com' },
+      false,
+    )
+    expect(headers[2]?.Authorization).toBe('Bearer operator-key')
   })
 })

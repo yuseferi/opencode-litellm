@@ -116,26 +116,41 @@ export async function checkLiteLLMHealth(
   apiKey?: string,
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
+  signInCredential = false,
 ): Promise<boolean> {
-  const ping = async (url: string): Promise<boolean> => {
+  const ping = async (url: string): Promise<{ ok: boolean; status?: number }> => {
     try {
       const response = await fetch(url, {
         method: 'GET',
-        headers: buildHeaders(apiKey, customHeaders),
+        headers: buildHeaders(
+          credentialForTarget(url, baseURL, apiKey, signInCredential),
+          customHeaders,
+        ),
         signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
       })
       // 401 still means a server is alive — we just don't have the right
       // credentials. Surface that as "unhealthy" so the user is prompted
       // to set LITELLM_API_KEY.
-      return response.ok
+      return { ok: response.ok, status: response.status }
     } catch {
-      return false
+      return { ok: false }
     }
   }
-  if (await ping(buildAPIURL(baseURL, endpoints.modelsEndpoint))) return true
-  // A proxy whose model host has no usable models endpoint can still be
-  // healthy on the management host.
-  return ping(infoURL(baseURL, endpoints))
+  const modelsURL = buildAPIURL(baseURL, endpoints.modelsEndpoint)
+  const models = await ping(modelsURL)
+  if (models.ok) return true
+  const fallbackURL = infoURL(baseURL, endpoints)
+  // The info endpoint only deserves a second request when the server answered
+  // the models probe but does not serve that path, or when a management host is
+  // configured. A network error or a rejected credential fails there too, and
+  // retrying would double the health budget (3 s per probe) on the offline path
+  // that startup and auto-detection walk.
+  const pathMissing =
+    models.status === 404 || models.status === 405 || models.status === 501
+  if (fallbackURL === modelsURL || (!pathMissing && !endpoints.managementBaseURL)) {
+    return false
+  }
+  return (await ping(fallbackURL)).ok
 }
 
 /** Discover all models exposed by a LiteLLM proxy. */
@@ -167,16 +182,46 @@ function infoURL(baseURL: string, endpoints: DiscoveryEndpoints): string {
   )
 }
 
+/** Whether two URLs name the same scheme, host and port. */
+export function sameOriginURL(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The credential to attach to `url`. A LiteLLM sign-in's access token is
+ * bound to the proxy that issued it, so it is withheld from a management host
+ * on another origin rather than handed to a server that never issued it. An
+ * API key is the operator's own and keeps going wherever they pointed it.
+ */
+function credentialForTarget(
+  url: string,
+  baseURL: string,
+  apiKey: string | undefined,
+  signInCredential: boolean,
+): string | undefined {
+  if (!signInCredential) return apiKey
+  return sameOriginURL(url, normalizeBaseURL(baseURL)) ? apiKey : undefined
+}
+
 /** Fetch the raw `/v1/model/info` entries from the management host (or `baseURL`). */
 export async function fetchLiteLLMModelInfoEntries(
   baseURL: string = DEFAULT_LITELLM_URL,
   apiKey?: string,
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
+  signInCredential = false,
 ): Promise<LiteLLMModelInfoEntry[]> {
-  const response = await fetch(infoURL(baseURL, endpoints), {
+  const url = infoURL(baseURL, endpoints)
+  const response = await fetch(url, {
     method: 'GET',
-    headers: buildHeaders(apiKey, customHeaders),
+    headers: buildHeaders(
+      credentialForTarget(url, baseURL, apiKey, signInCredential),
+      customHeaders,
+    ),
     signal: AbortSignal.timeout(getRequestTimeoutMs()),
   })
 
@@ -255,8 +300,11 @@ export async function discoverLiteLLMModelInfo(
   apiKey?: string,
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
+  signInCredential = false,
 ): Promise<Map<string, LiteLLMModelInfo>> {
-  return buildModelInfoMap(await fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints))
+  return buildModelInfoMap(
+    await fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints, signInCredential),
+  )
 }
 
 /**

@@ -436,6 +436,7 @@ Some deployments serve the OpenAI-compatible API and the management API (`/v1/mo
 
 - If the models endpoint fails but the info endpoint answers, the model list is built from the info response.
 - The health check falls back to the info endpoint on the management host.
+- A LiteLLM **sign-in** (SSO/OIDC) token is only sent to the origin that issued it. When `managementBaseURL` is on a different origin than `baseURL`, the info request goes out without the token: the model list still arrives, but capability metadata from that host does not. An API key (`apiKey` / `LITELLM_API_KEY`) is the operator's own and is still sent to the management host.
 - Changing any of these starts a fresh discovery on the next start.
 
 ### Splitting one proxy into multiple providers (`includeModels` / `excludeModels`)

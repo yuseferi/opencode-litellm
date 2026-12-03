@@ -89,6 +89,8 @@ interface ProviderSource {
   headers: Record<string, string>
   integrationID?: string
   usesConnectionCredential: boolean
+  /** `apiKey` is a LiteLLM sign-in token, which only goes to the proxy that issued it. */
+  signInCredential: boolean
   baseURL: string
   apiKey?: string
   customHeaders?: Record<string, string>
@@ -596,6 +598,9 @@ async function makeProviderSource(
   // fallback.
   const storedKey = await getOpenCodeStoredApiKey(id)
   const usesConnectionCredential = settingsApiKey === undefined && connectedApiKey !== undefined
+  // Only an OAuth connection is a sign-in; a key saved through `/connect` is the
+  // operator's own and may go wherever they pointed the management host.
+  const signInCredential = usesConnectionCredential && connected?.signIn === true
   const integrationID =
     provider?.integrationID ??
     (usesConnectionCredential ? connectedIntegrationID : undefined)
@@ -651,6 +656,7 @@ async function makeProviderSource(
         capabilities,
         naming,
         endpoints,
+        signInCredential,
       ),
       DISCOVERY_TIMEOUT_MS,
     )
@@ -680,6 +686,7 @@ async function makeProviderSource(
     headers: customHeaders,
     integrationID,
     usesConnectionCredential,
+    signInCredential,
     credentialReloadRequired: false,
     refreshRequired: false,
     fromFallback: provider === undefined,
@@ -762,6 +769,7 @@ async function refreshProviderSource(
             providerName: source.providerName,
           },
           source.endpoints,
+          source.signInCredential,
         ),
         DISCOVERY_TIMEOUT_MS,
       )
@@ -848,11 +856,14 @@ async function refreshConnectionCredential(
     const settingsApiKey = readString(source.settings.apiKey)
     let nextKey: string | undefined
     let nextUsesConnection: boolean
+    let nextSignIn: boolean
     if (connectionKey !== undefined) {
       // An explicit settings apiKey stays first; a connection credential takes
       // over the environment/auto-detected key.
       nextKey = settingsApiKey ?? connectionKey
       nextUsesConnection = settingsApiKey === undefined
+      // A sign-in token is bound to the proxy that issued it; a key is not.
+      nextSignIn = nextUsesConnection && credential?.type === 'oauth'
     } else {
       // The connection credential is gone (the connection was removed or its
       // credential cleared): fall back through the stored credential / env key
@@ -863,10 +874,18 @@ async function refreshConnectionCredential(
       const envKey = process.env.LITELLM_API_KEY ?? process.env.LITELLM_MASTER_KEY
       nextKey = settingsApiKey ?? storedKey ?? envKey
       nextUsesConnection = false
+      nextSignIn = false
     }
-    if (nextKey === source.apiKey && nextUsesConnection === source.usesConnectionCredential) return false
+    if (
+      nextKey === source.apiKey &&
+      nextUsesConnection === source.usesConnectionCredential &&
+      nextSignIn === source.signInCredential
+    ) {
+      return false
+    }
     source.apiKey = nextKey
     source.usesConnectionCredential = nextUsesConnection
+    source.signInCredential = nextSignIn
     source.credentialReloadRequired = true
     return true
   } catch (error) {
