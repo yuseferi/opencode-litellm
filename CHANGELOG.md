@@ -1,3 +1,10 @@
+# [1.12.0](https://github.com/yuseferi/opencode-litellm/compare/v1.11.1...v1.12.0) (2026-12-03)
+
+
+### Features
+
+* **api:** add configurable management host and endpoints [AI-assisted] ([#60](https://github.com/yuseferi/opencode-litellm/issues/60)) ([418726c](https://github.com/yuseferi/opencode-litellm/commit/418726c422c685dcb771665c0db671aaf6f231b3)), closes [#59](https://github.com/yuseferi/opencode-litellm/issues/59)
+
 ## [1.11.1](https://github.com/yuseferi/opencode-litellm/compare/v1.11.0...v1.11.1) (2026-12-03)
 
 
