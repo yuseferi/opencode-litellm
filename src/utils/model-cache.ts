@@ -3,6 +3,7 @@ import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { normalizeModelDisplayName, type ModelNaming } from './format-model-name'
+import type { DiscoveryEndpoints } from './litellm-api'
 
 /**
  * Facts about a discovered model's upstream that OpenCode 2 turns into
@@ -116,6 +117,9 @@ function canonicalize(value: unknown): string {
  * `providerName` only matters when a template is set: `{provider_name}`
  * resolves to it, so renaming a provider must start a fresh discovery too.
  * The provider id is already part of the base key.
+ *
+ * A custom management host or endpoint path changes where model info comes
+ * from, so it joins the fingerprint too; defaults add nothing.
  */
 export function buildCacheKey(
   providerId: string,
@@ -124,6 +128,7 @@ export function buildCacheKey(
   capabilities: Record<string, Record<string, boolean>>,
   naming: ModelNaming = {},
   credential?: string,
+  endpoints: DiscoveryEndpoints = {},
 ): string {
   let base = `${providerId}@${baseURL}`
   // The credential fingerprint: a short hash (never the raw key) so a
@@ -135,7 +140,9 @@ export function buildCacheKey(
   }
   const rawNames = naming.formatModelNames === false
   const template = naming.modelNameTemplate
+  const hasEndpoints = Object.keys(endpoints).length > 0
   const hasAdjustments =
+    hasEndpoints ||
     (filters.includeModels?.length ?? 0) > 0 ||
     (filters.excludeModels?.length ?? 0) > 0 ||
     Object.keys(capabilities).length > 0 ||
@@ -159,6 +166,7 @@ export function buildCacheKey(
         excludeModels: filters.excludeModels ? [...filters.excludeModels].sort() : undefined,
         capabilities,
         ...namingFingerprint,
+        ...(hasEndpoints ? { endpoints } : {}),
       }),
     )
     .digest('hex')

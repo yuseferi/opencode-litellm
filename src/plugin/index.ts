@@ -1,11 +1,15 @@
 import type { Plugin, PluginInput } from '@opencode-ai/plugin'
 import {
   autoDetectLiteLLM,
+  buildModelInfoMap,
   checkLiteLLMHealth,
-  discoverLiteLLMModelInfo,
   discoverLiteLLMModels,
+  fetchLiteLLMModelInfoEntries,
   getRequestTimeoutMs,
+  modelsFromInfoEntries,
   normalizeBaseURL,
+  readDiscoveryEndpoints,
+  type DiscoveryEndpoints,
 } from '../utils/litellm-api'
 import {
   applyModelNameTemplate,
@@ -121,6 +125,7 @@ interface RefreshContext {
   modelNameTemplate?: string
   providerName: string
   providerId: string
+  endpoints: DiscoveryEndpoints
 }
 const refreshContexts = new Map<string, RefreshContext>()
 
@@ -455,8 +460,9 @@ export async function discoverModels(
   filters: ModelFilters = {},
   capabilities: ModelCapabilities = {},
   naming: ModelNaming = {},
+  endpoints: DiscoveryEndpoints = {},
 ): Promise<DiscoveredModels | null> {
-  if (!(await checkLiteLLMHealth(baseURL, apiKey, customHeaders))) {
+  if (!(await checkLiteLLMHealth(baseURL, apiKey, customHeaders, endpoints))) {
     log(
       'warn',
       `[opencode-litellm] LiteLLM appears offline or unauthorized for provider "${providerId}" at ${baseURL}`,
@@ -469,11 +475,24 @@ export async function discoverModels(
   // it. The info call is best-effort: without it, classification
   // falls back to id heuristics.
   const [modelsResult, infoResult] = await Promise.allSettled([
-    discoverLiteLLMModels(baseURL, apiKey, customHeaders),
-    discoverLiteLLMModelInfo(baseURL, apiKey, customHeaders),
+    discoverLiteLLMModels(baseURL, apiKey, customHeaders, endpoints),
+    fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints),
   ])
 
-  if (modelsResult.status === 'rejected') {
+  let discovered: LiteLLMModel[]
+  if (modelsResult.status === 'fulfilled') {
+    discovered = modelsResult.value
+  } else if (infoResult.status === 'fulfilled' && infoResult.value.length > 0) {
+    // No usable models endpoint: the info response still names every model.
+    const error = modelsResult.reason
+    log(
+      'warn',
+      `[opencode-litellm] Models endpoint failed for provider "${providerId}" (` +
+        (error instanceof Error ? error.message : String(error)) +
+        '); building the model list from the model info endpoint.',
+    )
+    discovered = modelsFromInfoEntries(infoResult.value)
+  } else {
     const error = modelsResult.reason
     log(
       'warn',
@@ -483,15 +502,14 @@ export async function discoverModels(
     return null
   }
 
-  const discovered = modelsResult.value
   let infoByName: Map<string, LiteLLMModelInfo> | null = null
   if (infoResult.status === 'fulfilled') {
-    infoByName = infoResult.value
+    infoByName = buildModelInfoMap(infoResult.value)
   } else {
     const reason = infoResult.reason
     log(
       'warn',
-      `[opencode-litellm] /v1/model/info unavailable for provider "${providerId}"; non-chat model filtering will use id heuristics only: ` +
+      `[opencode-litellm] Model info endpoint unavailable for provider "${providerId}"; non-chat model filtering will use id heuristics only: ` +
         (reason instanceof Error ? reason.message : String(reason)),
     )
   }
@@ -850,6 +868,7 @@ async function backgroundRefresh(cacheKey: string): Promise<void> {
           providerId: ctx.providerId,
           providerName: ctx.providerName,
         },
+        ctx.endpoints,
       ),
       DISCOVERY_TIMEOUT_MS,
     )
@@ -1019,6 +1038,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
         const providerName =
           typeof provider.name === 'string' && provider.name ? provider.name : providerId
         const naming = { formatModelNames, modelNameTemplate, providerId, providerName }
+        const endpoints = readDiscoveryEndpoints(options)
 
         // Resolve base URL
         let baseURL: string | null = null
@@ -1095,7 +1115,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
           formatModelNames,
           modelNameTemplate,
           providerName,
-        }, sso ? ssoIdentity(sso) : apiKey)
+        }, sso ? ssoIdentity(sso) : apiKey, endpoints)
 
         // Remember how to reach this proxy so the `event` hook can
         // revalidate its cache in the background on new sessions.
@@ -1114,6 +1134,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
           modelNameTemplate,
           providerName,
           providerId,
+          endpoints,
         })
 
         // The Responses sibling (if any) holds a disjoint set of ids, so the
@@ -1182,6 +1203,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
             filters,
             capabilities,
             { formatModelNames, modelNameTemplate, providerId, providerName },
+            endpoints,
           ),
           DISCOVERY_TIMEOUT_MS,
         )
