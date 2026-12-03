@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildAPIURL,
+  buildModelInfoMap,
   checkLiteLLMHealth,
-  discoverLiteLLMModelInfo,
   discoverLiteLLMModels,
   fetchLiteLLMModelInfoEntries,
   getRequestTimeoutMs,
@@ -10,6 +10,14 @@ import {
   normalizeBaseURL,
   readDiscoveryEndpoints,
 } from '../src/utils/litellm-api'
+
+// The alias map is what these tests assert on; read it the same way discovery
+// does, through the single exported info path.
+async function modelInfo(
+  ...args: Parameters<typeof fetchLiteLLMModelInfoEntries>
+): Promise<ReturnType<typeof buildModelInfoMap>> {
+  return buildModelInfoMap(await fetchLiteLLMModelInfoEntries(...args))
+}
 
 const TIMEOUT_ENV = 'LITELLM_REQUEST_TIMEOUT_MS'
 const ENDPOINT_ENVS = [
@@ -189,7 +197,7 @@ describe('reasoning-effort discovery', () => {
       data: [{ model_name: 'test-model', model_info: info, litellm_params: params }],
     })))
 
-    const discovered = await discoverLiteLLMModelInfo('https://proxy.example.com', 'test-key')
+    const discovered = await modelInfo('https://proxy.example.com', 'test-key')
     expect(discovered.get('test-model')?.supports_reasoning_efforts).toEqual(expected)
   })
 })
@@ -206,7 +214,7 @@ describe('display_name discovery', () => {
       ],
     })))
 
-    const discovered = await discoverLiteLLMModelInfo('https://proxy.example.com', 'test-key')
+    const discovered = await modelInfo('https://proxy.example.com', 'test-key')
     expect(discovered.get('company-alias')?.display_name).toBe('Company Model')
     expect(discovered.get('deployment-key')?.display_name).toBe('Company Model')
     expect(discovered.get('openai/gpt-4o')?.display_name).toBe('Company Model')
@@ -314,7 +322,7 @@ describe('restricted reasoning models', () => {
       data: [{ model_name: 'company-reasoner', model_info: info, litellm_params: params }],
     })))
 
-    const discovered = await discoverLiteLLMModelInfo('https://proxy.example.com', 'test-key')
+    const discovered = await modelInfo('https://proxy.example.com', 'test-key')
     expect(discovered.get('company-reasoner')?.supports_reasoning_efforts).toEqual(expected)
   })
 })
@@ -367,6 +375,12 @@ describe('buildAPIURL', () => {
       'http://localhost:4000/v1/model/info',
     )
   })
+
+  it('uses an absolute endpoint as given instead of prefixing the base URL', () => {
+    expect(buildAPIURL('http://localhost:4000', 'https://catalog.example.com/v1/models')).toBe(
+      'https://catalog.example.com/v1/models',
+    )
+  })
 })
 
 describe('readDiscoveryEndpoints', () => {
@@ -405,6 +419,13 @@ describe('readDiscoveryEndpoints', () => {
   it('ignores non-string and blank values', () => {
     expect(readDiscoveryEndpoints({ managementBaseURL: 1, modelsEndpoint: '  ' })).toEqual({})
   })
+
+  it('keeps an absolute endpoint URL whole instead of mangling it into a path', () => {
+    // Prefixing `/` produced `/https://catalog.example.com/v1/models`, which
+    // silently 404s.
+    expect(readDiscoveryEndpoints({ modelsEndpoint: 'https://catalog.example.com/v1/models' }))
+      .toEqual({ modelsEndpoint: 'https://catalog.example.com/v1/models' })
+  })
 })
 
 describe('configurable discovery endpoints', () => {
@@ -425,7 +446,7 @@ describe('configurable discovery endpoints', () => {
 
   it('fetches model info from the management host', async () => {
     const fetchMock = stubFetch({ 'https://management.llm.example.com/v1/model/info': info })
-    const map = await discoverLiteLLMModelInfo('https://llm.example.com/v1', 'key', undefined, {
+    const map = await modelInfo('https://llm.example.com/v1', 'key', undefined, {
       managementBaseURL: 'https://management.llm.example.com',
     })
     expect(fetchMock).toHaveBeenCalledWith(
@@ -442,13 +463,13 @@ describe('configurable discovery endpoints', () => {
     })
     const endpoints = { modelsEndpoint: '/custom/models', modelInfoEndpoint: '/custom/info' }
     expect(await discoverLiteLLMModels('https://llm.example.com', 'key', undefined, endpoints)).toHaveLength(1)
-    expect((await discoverLiteLLMModelInfo('https://llm.example.com', 'key', undefined, endpoints)).has('gpt-5')).toBe(true)
+    expect((await modelInfo('https://llm.example.com', 'key', undefined, endpoints)).has('gpt-5')).toBe(true)
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the default paths on the model host', async () => {
     const fetchMock = stubFetch({ 'https://llm.example.com/v1/model/info': info })
-    await discoverLiteLLMModelInfo('https://llm.example.com', 'key')
+    await modelInfo('https://llm.example.com', 'key')
     expect(fetchMock).toHaveBeenCalledWith('https://llm.example.com/v1/model/info', expect.anything())
   })
 

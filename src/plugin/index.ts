@@ -9,6 +9,7 @@ import {
   modelsFromInfoEntries,
   normalizeBaseURL,
   readDiscoveryEndpoints,
+  resolveModelInfoURL,
   sameOriginURL,
   type DiscoveryEndpoints,
 } from '../utils/litellm-api'
@@ -315,6 +316,11 @@ function baseDisplayName(
   return resolveModelDisplayName(model, { formatModelNames, displayName })
 }
 
+/** A thrown value as a log-safe message. */
+function describeError(value: unknown): string {
+  return value instanceof Error ? value.message : String(value)
+}
+
 /**
  * Convert a discovered LiteLLM model into an OpenCode config-level
  * model entry (the shape used in `provider.*.models` inside
@@ -479,14 +485,10 @@ export async function discoverModels(
   // A sign-in's token only goes to the proxy that issued it, so a management
   // host on another origin gets the request without it and answers 401/404:
   // the model list still arrives, without the info enrichment.
-  if (
-    signInCredential &&
-    endpoints.managementBaseURL &&
-    !sameOriginURL(endpoints.managementBaseURL, baseURL)
-  ) {
+  if (signInCredential && !sameOriginURL(resolveModelInfoURL(baseURL, endpoints), baseURL)) {
     log(
       'warn',
-      `[opencode-litellm] Not sending the LiteLLM sign-in to the management host ${endpoints.managementBaseURL} for provider "${providerId}": a sign-in token only goes to the proxy that issued it. Model metadata from that host is unavailable.`,
+      `[opencode-litellm] Not sending the LiteLLM sign-in to ${resolveModelInfoURL(baseURL, endpoints)} for provider "${providerId}": a sign-in token only goes to the proxy that issued it. Model metadata from that host is unavailable.`,
     )
   }
   const [modelsResult, infoResult] = await Promise.allSettled([
@@ -495,24 +497,25 @@ export async function discoverModels(
   ])
 
   let discovered: LiteLLMModel[]
-  if (modelsResult.status === 'fulfilled') {
+  // An empty `/v1/models` is as unusable as a failed one: a proxy that answers
+  // 200 with no models can still name them all on the info endpoint.
+  const modelsError =
+    modelsResult.status === 'rejected' ? describeError(modelsResult.reason) : undefined
+  const modelsEmpty = modelsResult.status === 'fulfilled' && modelsResult.value.length === 0
+  const infoEntries = infoResult.status === 'fulfilled' ? infoResult.value : []
+  if (modelsResult.status === 'fulfilled' && !modelsEmpty) {
     discovered = modelsResult.value
-  } else if (infoResult.status === 'fulfilled' && infoResult.value.length > 0) {
+  } else if (infoEntries.length > 0) {
     // No usable models endpoint: the info response still names every model.
-    const error = modelsResult.reason
     log(
       'warn',
-      `[opencode-litellm] Models endpoint failed for provider "${providerId}" (` +
-        (error instanceof Error ? error.message : String(error)) +
-        '); building the model list from the model info endpoint.',
+      `[opencode-litellm] Models endpoint ${modelsError ? `failed (${modelsError})` : 'returned no models'} for provider "${providerId}"; building the model list from the model info endpoint.`,
     )
-    discovered = modelsFromInfoEntries(infoResult.value)
+    discovered = modelsFromInfoEntries(infoEntries)
   } else {
-    const error = modelsResult.reason
     log(
       'warn',
-      `[opencode-litellm] Model discovery failed for provider "${providerId}": ` +
-        (error instanceof Error ? error.message : String(error)),
+      `[opencode-litellm] Model discovery failed for provider "${providerId}": ${modelsError ?? 'the models endpoint exposed no models and the info endpoint returned none'}`,
     )
     return null
   }
@@ -1112,6 +1115,12 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
         }
         if (runtimeFetch) actualOptions.fetch = runtimeFetch
         else if (options.fetch === undefined) delete actualOptions.fetch
+        // Discovery-only settings are the plugin's own; the runtime package
+        // would otherwise receive them as provider options. V2 strips the same
+        // keys from the settings it publishes.
+        for (const key of ['managementBaseURL', 'modelsEndpoint', 'modelInfoEndpoint'] as const) {
+          delete actualOptions[key]
+        }
 
         if (!actualProvider.models) {
           actualProvider.models = {}
