@@ -2896,6 +2896,180 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('reads the connection filed under a config-defined provider id (#58)', async () => {
+    // On OpenCode 2.3 a config-defined `litellm-a` keeps its key on an
+    // integration named after the provider, while the plugin's own `litellm`
+    // integration has no connections. Reading only `litellm` ran discovery
+    // unauthenticated, so every `litellm-*` provider got 401 and no models.
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-own-integration-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44460'
+
+    const authorizationHeaders: string[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const authHeader = new Headers(init?.headers).get('Authorization') ?? ''
+      authorizationHeaders.push(authHeader)
+      // The proxy 401s without a key, exactly as in the report.
+      if (authHeader !== 'Bearer provider-key') return new Response('{}', { status: 401 })
+      if (String(input).endsWith('/v1/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'private-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+
+    // No integration on the provider entry itself — the shape `GET /api/provider`
+    // reports for a config-defined provider.
+    const configuredProvider = {
+      id: 'litellm-a',
+      name: 'Configured LiteLLM A',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    const active = vi.fn(async (integrationID: string) =>
+      integrationID === 'litellm-a' ? { key: 'provider-key' } : undefined,
+    )
+    const editor = {
+      list: () => [],
+      get: () => undefined,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const context = {
+      app: { name: 'OpenCode', version: '2.3.0', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      integration: {
+        connection: {
+          active,
+          resolve: vi.fn(async (connection: { key: string }) => ({
+            type: 'key',
+            key: connection.key,
+          })),
+        },
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+
+    // The provider's own integration supplied the key, so discovery was
+    // authenticated and the models were published.
+    expect(authorizationHeaders).toContain('Bearer provider-key')
+    expect(authorizationHeaders).not.toContain('')
+    const published = editor.add.mock.calls[0]?.[0] as
+      | { info: { integrationID?: unknown }; models?: Array<{ id: string }> }
+      | undefined
+    expect(published).toBeDefined()
+    // Bound to `litellm-a`, not `litellm`, so OpenCode keeps injecting the key.
+    expect(String(published?.info.integrationID)).toBe('litellm-a')
+    expect(published?.models?.map((model) => model.id)).toContain('private-model')
+
+    await cleanup?.()
+  })
+
+  it('rotates a config-defined provider credential from its own integration (#58)', async () => {
+    // The recorded integration must be the one that supplied the credential.
+    // Recording `litellm` instead would re-read the wrong integration on a
+    // rotated key and keep discovery on the stale one.
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-own-rotation-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44461'
+
+    const authorizationHeaders: string[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      authorizationHeaders.push(new Headers(init?.headers).get('Authorization') ?? '')
+      if (String(input).endsWith('/v1/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'private-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+
+    const configuredProvider = {
+      id: 'litellm-a',
+      name: 'Configured LiteLLM A',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    const active = vi
+      .fn()
+      .mockResolvedValueOnce({ key: 'rotated-key-1' })
+      .mockResolvedValueOnce({ key: 'rotated-key-2' })
+    let providerTransform: ((editor: unknown) => void) | undefined
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => [record()],
+      get: () => record(),
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.3.0', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active,
+          resolve: vi.fn(async (connection: { key: string }) => ({
+            type: 'key',
+            key: connection.key,
+          })),
+        },
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            yield { type: 'credential.switched', data: { integrationID: 'litellm-a' } }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(authorizationHeaders).toContain('Bearer rotated-key-2')
+    // Every read targeted the provider's own integration.
+    expect(active.mock.calls.every(([integrationID]) => integrationID === 'litellm-a')).toBe(true)
+
+    await cleanup?.()
+  })
+
   it('falls back to the stored/env key when the connection credential is removed', async () => {
     // Regression for the CodeRabbit review finding: when the active connection
     // disappears, the refresh must fall back through the stored credential /

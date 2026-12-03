@@ -533,23 +533,43 @@ async function makeProviderSource(
   const settings = { ...pluginOptions, ...providerSettings }
   const customHeaders = providerHeaders(pluginOptions, settings, provider)
   const configuredBaseURL = readString(settings.baseURL)
-  // Credential plus dialog form answers. A provider wired to its own
-  // integration keeps using exactly that one; otherwise the plugin's
-  // registered integration is consulted, so a gateway can be connected
-  // entirely from the web UI with no hand-written config.
-  let connected: ConnectedLiteLLM | undefined = await readConnectedConfig(
-    context,
-    provider?.integrationID ?? LITELLM_INTEGRATION_ID,
-  )
-  // A base URL configured for another proxy turns the sign-in off.
-  if (connected?.credentialID && !signInReaches(connected.baseURL, configuredBaseURL)) {
-    connected = undefined
+  // Credential plus dialog form answers. Which integration to read depends on
+  // how the provider got here:
+  //   1. a provider wired to its own integration keeps using exactly that one;
+  //   2. a config-defined provider owns no integrationID, but `/connect` files
+  //      its key under an integration named after the provider id — so for
+  //      `litellm-a` the key lives in `litellm-a`, not in `litellm`;
+  //   3. the plugin's registered integration is the fallback, so a gateway can
+  //      be connected entirely from the web UI with no hand-written config.
+  const idHint = provider?.id ?? readString(pluginOptions.providerID)
+  const integrationCandidates: string[] = []
+  if (provider?.integrationID) {
+    // Explicitly linked: authoritative, never widened to another integration.
+    integrationCandidates.push(provider.integrationID)
+  } else {
+    if (idHint) integrationCandidates.push(idHint)
+    if (!integrationCandidates.includes(LITELLM_INTEGRATION_ID)) {
+      integrationCandidates.push(LITELLM_INTEGRATION_ID)
+    }
   }
-  const id =
-    provider?.id ??
-    readString(pluginOptions.providerID) ??
-    connected?.providerID ??
-    CHAT_PROVIDER_ID
+  let connected: ConnectedLiteLLM | undefined
+  // The integration that actually supplied the credential. Recorded on the
+  // source so refresh and `credential.switched` re-read the same one.
+  let connectedIntegrationID: string | undefined
+  for (const candidateID of integrationCandidates) {
+    const candidate = await readConnectedConfig(context, candidateID)
+    // A base URL configured for another proxy turns the sign-in off.
+    if (
+      !candidate ||
+      (candidate.credentialID && !signInReaches(candidate.baseURL, configuredBaseURL))
+    ) {
+      continue
+    }
+    connected = candidate
+    connectedIntegrationID = candidateID
+    break
+  }
+  const id = idHint ?? connected?.providerID ?? CHAT_PROVIDER_ID
   const connectedApiKey = connected?.apiKey
   // Precedence rule: an explicit settings/plugin-options apiKey is the
   // operator's deliberate config and stays first; then a credential the user
@@ -559,16 +579,17 @@ async function makeProviderSource(
   // override of the user's explicit choice.
   const settingsApiKey = readString(providerSettings.apiKey) ?? readString(pluginOptions.apiKey)
   const envApiKey = process.env.LITELLM_API_KEY ?? process.env.LITELLM_MASTER_KEY
-  // The key OpenCode itself stored for this provider in the box auth store
-  // (/connect journey). A config-defined provider carries no integrationID, so
-  // the host-integration path above cannot see it — read the store directly,
-  // exactly like the v1 entrypoint does. Still ahead of the env: a saved
-  // credential is the user's explicit choice and beats the box-level fallback.
+  // The key OpenCode stored for this provider in the box auth store — the
+  // `/connect` journey on boxes that still keep `auth.json`. OpenCode 2.3 keeps
+  // credentials in its own database instead, so this is the legacy fallback;
+  // the connection read above is the current path. Still ahead of the env: a
+  // saved credential is the user's explicit choice and beats the box-level
+  // fallback.
   const storedKey = await getOpenCodeStoredApiKey(id)
   const usesConnectionCredential = settingsApiKey === undefined && connectedApiKey !== undefined
   const integrationID =
     provider?.integrationID ??
-    (usesConnectionCredential ? LITELLM_INTEGRATION_ID : undefined)
+    (usesConnectionCredential ? connectedIntegrationID : undefined)
   const apiKey = settingsApiKey ?? connectedApiKey ?? storedKey ?? envApiKey
   const filters = readModelFilters(settings)
   const capabilities = parseModelCapabilities(settings.modelCapabilities)
