@@ -82,6 +82,7 @@ also shows how to configure a provider directly in `opencode.json`.
 | 🌐 **Gateway-friendly** | Supports provider `headers` (and the legacy `customHeaders` option) for proxies behind Cloudflare Access or other API gateways. |
 | 🧩 **Splittable catalog** | `includeModels` / `excludeModels` (glob patterns) let one LiteLLM proxy be divided into several OpenCode providers — e.g. by naming prefix — without hand-maintaining a model list. |
 | 🎚️ **Capability overrides** | `modelCapabilities` forces or retracts per-model capability flags (`supports_vision`, `supports_function_calling`, …) when `/v1/model/info` is unavailable or disagrees with your deployment. |
+| 🗂️ **Split-host discovery** | `managementBaseURL`, `modelsEndpoint` and `modelInfoEndpoint` point discovery at a management API or catalog served from a different host than the model API — as a path or a full URL — and the health check, cache identity and both entrypoints follow.
 | 💾 **Prompt caching (OpenCode 2.0.28+)** | Chat models whose deployment accepts Anthropic `cache_control` markers are registered with `compatibility.cacheFormat: "anthropic"`, so OpenCode 2 places cache breakpoints as it does for a native Anthropic provider. `modelCompatibility` corrects this per model. |
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | V1 logs go through OpenCode's log API; V2 logs use the V2 plugin host's console logging. |
@@ -434,9 +435,10 @@ Some deployments serve the OpenAI-compatible API and the management API (`/v1/mo
 | `modelsEndpoint` | `LITELLM_MODELS_ENDPOINT` | `/v1/models` |
 | `modelInfoEndpoint` | `LITELLM_MODEL_INFO_ENDPOINT` | `/v1/model/info` |
 
-- If the models endpoint fails but the info endpoint answers, the model list is built from the info response.
+- If the models endpoint fails or answers with an empty list, but the info endpoint answers, the model list is built from the info response (display names included).
 - The health check falls back to the info endpoint on the management host.
-- A LiteLLM **sign-in** (SSO/OIDC) token is only sent to the origin that issued it. When `managementBaseURL` is on a different origin than `baseURL`, the info request goes out without the token: the model list still arrives, but capability metadata from that host does not. An API key (`apiKey` / `LITELLM_API_KEY`) is the operator's own and is still sent to the management host.
+- `modelsEndpoint` / `modelInfoEndpoint` accept a path (`/v1/models`) or a full URL (`https://catalog.example.com/v1/models`) when discovery is served from a host the base URL cannot address.
+- A LiteLLM **sign-in** (SSO/OIDC) token is only sent to the origin that issued it. When `managementBaseURL` — or an absolute `modelInfoEndpoint` — is on a different origin than `baseURL`, the info request goes out without the token: the model list still arrives, but capability metadata from that host does not. An API key (`apiKey` / `LITELLM_API_KEY`) is the operator's own and is still sent to the management host.
 - Changing any of these starts a fresh discovery on the next start.
 
 ### Splitting one proxy into multiple providers (`includeModels` / `excludeModels`)

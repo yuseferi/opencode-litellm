@@ -57,9 +57,18 @@ export interface DiscoveryEndpoints {
   modelInfoEndpoint?: string
 }
 
+/** Whether a string is a full URL (`https://host/path`) rather than a path. */
+export function isAbsoluteURL(value: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim())
+}
+
 function readEndpointPath(raw: unknown, fallback: string): string | undefined {
   if (typeof raw !== 'string' || raw.trim() === '') return undefined
   const trimmed = raw.trim()
+  // An absolute URL is used as-is: some deployments serve discovery from a
+  // host that no single base URL can address. Prefixing `/` here produced
+  // `/https://other/v1/models`, which silently 404s.
+  if (isAbsoluteURL(trimmed)) return trimmed
   const path = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
   return path === fallback ? undefined : path
 }
@@ -91,8 +100,9 @@ export function readDiscoveryEndpoints(options: Record<string, unknown>): Discov
   return endpoints
 }
 
-/** Build a full URL for a given API endpoint. */
+/** Build a full URL for a given API endpoint. An absolute endpoint wins over `baseURL`. */
 export function buildAPIURL(baseURL: string, endpoint: string = MODELS_ENDPOINT): string {
+  if (isAbsoluteURL(endpoint)) return endpoint.trim()
   return `${normalizeBaseURL(baseURL)}${endpoint}`
 }
 
@@ -139,7 +149,7 @@ export async function checkLiteLLMHealth(
   const modelsURL = buildAPIURL(baseURL, endpoints.modelsEndpoint)
   const models = await ping(modelsURL)
   if (models.ok) return true
-  const fallbackURL = infoURL(baseURL, endpoints)
+  const fallbackURL = resolveModelInfoURL(baseURL, endpoints)
   // The info endpoint only deserves a second request when the server answered
   // the models probe but does not serve that path, or when a management host is
   // configured. A network error or a rejected credential fails there too, and
@@ -175,7 +185,8 @@ export async function discoverLiteLLMModels(
   return data.data ?? []
 }
 
-function infoURL(baseURL: string, endpoints: DiscoveryEndpoints): string {
+/** The URL discovery fetches `/v1/model/info` from. */
+export function resolveModelInfoURL(baseURL: string, endpoints: DiscoveryEndpoints): string {
   return buildAPIURL(
     endpoints.managementBaseURL ?? baseURL,
     endpoints.modelInfoEndpoint ?? MODEL_INFO_ENDPOINT,
@@ -215,7 +226,7 @@ export async function fetchLiteLLMModelInfoEntries(
   endpoints: DiscoveryEndpoints = {},
   signInCredential = false,
 ): Promise<LiteLLMModelInfoEntry[]> {
-  const url = infoURL(baseURL, endpoints)
+  const url = resolveModelInfoURL(baseURL, endpoints)
   const response = await fetch(url, {
     method: 'GET',
     headers: buildHeaders(
@@ -286,25 +297,6 @@ export function buildModelInfoMap(entries: LiteLLMModelInfoEntry[]): Map<string,
     }
   }
   return infoByName
-}
-
-/**
- * Fetch per-model metadata (`mode`, token limits, capability flags and the
- * optional `display_name`) from `/v1/model/info`, keyed by model name.
- * `/v1/models` omits these fields for database-defined models, so
- * classification (e.g. filtering out embedding models) relies on this
- * endpoint.
- */
-export async function discoverLiteLLMModelInfo(
-  baseURL: string = DEFAULT_LITELLM_URL,
-  apiKey?: string,
-  customHeaders?: Record<string, string>,
-  endpoints: DiscoveryEndpoints = {},
-  signInCredential = false,
-): Promise<Map<string, LiteLLMModelInfo>> {
-  return buildModelInfoMap(
-    await fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints, signInCredential),
-  )
 }
 
 /**

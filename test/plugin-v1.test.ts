@@ -183,6 +183,9 @@ describe('OpenCode 1 config hook', () => {
       'medium',
       'high',
     ])
+    // Discovery-only settings are the plugin's own: they must not reach the
+    // runtime package as provider options.
+    expect(provider.options).not.toHaveProperty('managementBaseURL')
   })
 
   it('builds the model list from model info when the models endpoint fails', async () => {
@@ -194,6 +197,69 @@ describe('OpenCode 1 config hook', () => {
       limit: { context: 1000, output: 100 },
       variants: { low: { reasoningEffort: 'low' } },
     })
+  })
+
+  it('builds the model list from model info when the models endpoint returns an empty list', async () => {
+    useIsolatedState()
+    // A proxy that answers 200 with no models is as unusable as one that
+    // fails: the info endpoint still names every model and carries its
+    // display name.
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url === 'https://management.llm.example.com/v1/model/info') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                model_name: 'gpt-5',
+                model_info: { mode: 'chat', max_input_tokens: 1000, display_name: 'GPT Five' },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === 'https://llm.example.com/v1/models') {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response('not found', { status: 404, statusText: 'Not Found' })
+    })
+    globalThis.fetch = fetchMock as typeof fetch
+
+    const provider = await runSplitHost()
+
+    expect(provider.models?.['gpt-5']).toMatchObject({
+      name: 'GPT Five',
+      limit: { context: 1000 },
+    })
+  })
+
+  it('uses an absolute endpoint URL as given', async () => {
+    useIsolatedState()
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url === 'https://catalog.example.com/v1/models') {
+        return new Response(JSON.stringify({ data: [{ id: 'catalog-model', object: 'model' }] }), {
+          status: 200,
+        })
+      }
+      if (url.endsWith('/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response('not found', { status: 404, statusText: 'Not Found' })
+    })
+    globalThis.fetch = fetchMock as typeof fetch
+
+    const provider = await runSplitHost({
+      modelsEndpoint: 'https://catalog.example.com/v1/models',
+      managementBaseURL: undefined,
+    })
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://catalog.example.com/v1/models',
+      expect.anything(),
+    )
+    expect(provider.models?.['catalog-model']).toBeDefined()
   })
 
   it('does not reuse a cache built without the management host', async () => {
