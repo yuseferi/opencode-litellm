@@ -1,3 +1,10 @@
+## [1.11.1](https://github.com/yuseferi/opencode-litellm/compare/v1.11.0...v1.11.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **v2:** use a config-defined provider's own integration for its key ([#61](https://github.com/yuseferi/opencode-litellm/issues/61)) ([9d0b1aa](https://github.com/yuseferi/opencode-litellm/commit/9d0b1aa8c04a3c5e0d7a1e9204ec05eeda1d441c)), closes [#58](https://github.com/yuseferi/opencode-litellm/issues/58)
+
 # [1.11.0](https://github.com/yuseferi/opencode-litellm/compare/v1.10.0...v1.11.0) (2026-11-18)
 
 
