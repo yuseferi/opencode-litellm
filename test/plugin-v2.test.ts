@@ -3145,6 +3145,152 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('withholds a sign-in token from a management host on another origin', async () => {
+    // A LiteLLM sign-in's token is bound to the proxy that issued it, so the
+    // info request to a different management host carries no credential. An
+    // operator API key is not origin-bound and still travels (unit-tested in
+    // litellm-api.test.ts).
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-signin-origin-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44462'
+    const managementURL = 'https://management.example.com'
+
+    const requests: Array<{ url: string; auth: string }> = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      requests.push({ url, auth: new Headers(init?.headers).get('Authorization') ?? '' })
+      if (url.endsWith('/v1/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'sso-model', object: 'model' }] }), {
+        status: 200,
+      })
+    })
+
+    const configuredProvider = {
+      id: 'litellm-sso',
+      name: 'Configured LiteLLM SSO',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, managementBaseURL: managementURL },
+      headers: {},
+    }
+    const editor = {
+      list: () => [],
+      get: () => undefined,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const context = {
+      app: { name: 'OpenCode', version: '2.3.0', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      integration: {
+        connection: {
+          active: vi.fn(async (integrationID: string) =>
+            integrationID === 'litellm-sso' ? { type: 'credential', id: 'cred-1' } : undefined,
+          ),
+          resolve: vi.fn(async () => ({
+            type: 'oauth',
+            methodID: 'sso',
+            access: 'sso-token',
+            metadata: { baseURL },
+          })),
+        },
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+
+    const modelsCall = requests.find(
+      (request) => request.url.startsWith(baseURL) && !request.url.endsWith('/v1/model/info'),
+    )
+    const infoCall = requests.find((request) => request.url.startsWith(managementURL))
+    expect(modelsCall?.auth).toBe('Bearer sso-token')
+    expect(infoCall).toBeDefined()
+    expect(infoCall?.auth).toBe('')
+
+    await cleanup?.()
+  })
+
+  it('still sends a connect-dialog API key to a cross-origin management host', async () => {
+    // A key the operator typed is not origin-bound; only a sign-in token is.
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-key-origin-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44463'
+    const managementURL = 'https://management.example.com'
+
+    const requests: Array<{ url: string; auth: string }> = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      requests.push({ url, auth: new Headers(init?.headers).get('Authorization') ?? '' })
+      if (url.endsWith('/v1/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'key-model', object: 'model' }] }), {
+        status: 200,
+      })
+    })
+
+    const configuredProvider = {
+      id: 'litellm-key',
+      name: 'Configured LiteLLM Key',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, managementBaseURL: managementURL },
+      headers: {},
+    }
+    const editor = {
+      list: () => [],
+      get: () => undefined,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const context = {
+      app: { name: 'OpenCode', version: '2.3.0', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      integration: {
+        connection: {
+          active: vi.fn(async (integrationID: string) =>
+            integrationID === 'litellm-key'
+              ? { type: 'credential', id: 'cred-key-1' }
+              : undefined,
+          ),
+          resolve: vi.fn(async () => ({ type: 'key', key: 'operator-key', metadata: {} })),
+        },
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+
+    const infoCall = requests.find((request) => request.url.startsWith(managementURL))
+    expect(infoCall).toBeDefined()
+    expect(infoCall?.auth).toBe('Bearer operator-key')
+
+    await cleanup?.()
+  })
+
   it('falls back to the stored/env key when the connection credential is removed', async () => {
     // Regression for the CodeRabbit review finding: when the active connection
     // disappears, the refresh must fall back through the stored credential /

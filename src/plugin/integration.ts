@@ -45,6 +45,12 @@ export interface ConnectedLiteLLM {
   providerID: string | undefined
   /** Id of an OAuth credential, which stays put while its access token rotates. */
   credentialID?: string
+  /**
+   * `apiKey` is an SSO/OIDC access token. Such a token is bound to the proxy
+   * that issued it, so callers must not send it to another origin. A key saved
+   * in the dialog is the operator's own and carries no such restriction.
+   */
+  signIn: boolean
 }
 
 /** The configured proxy URL and gateway headers a sign-in for a provider id uses. */
@@ -325,6 +331,7 @@ export async function readConnectedConfig(
       providerID: readAnswer(answers, 'providerID'),
       credentialID:
         credential.type === 'oauth' && active.type === 'credential' ? active.id : undefined,
+      signIn: credential.type === 'oauth',
     }
   } catch {
     return undefined

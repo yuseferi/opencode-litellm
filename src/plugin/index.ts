@@ -9,6 +9,7 @@ import {
   modelsFromInfoEntries,
   normalizeBaseURL,
   readDiscoveryEndpoints,
+  sameOriginURL,
   type DiscoveryEndpoints,
 } from '../utils/litellm-api'
 import {
@@ -461,8 +462,9 @@ export async function discoverModels(
   capabilities: ModelCapabilities = {},
   naming: ModelNaming = {},
   endpoints: DiscoveryEndpoints = {},
+  signInCredential = false,
 ): Promise<DiscoveredModels | null> {
-  if (!(await checkLiteLLMHealth(baseURL, apiKey, customHeaders, endpoints))) {
+  if (!(await checkLiteLLMHealth(baseURL, apiKey, customHeaders, endpoints, signInCredential))) {
     log(
       'warn',
       `[opencode-litellm] LiteLLM appears offline or unauthorized for provider "${providerId}" at ${baseURL}`,
@@ -474,9 +476,22 @@ export async function discoverModels(
   // database-defined models, so fetch `/v1/model/info` alongside
   // it. The info call is best-effort: without it, classification
   // falls back to id heuristics.
+  // A sign-in's token only goes to the proxy that issued it, so a management
+  // host on another origin gets the request without it and answers 401/404:
+  // the model list still arrives, without the info enrichment.
+  if (
+    signInCredential &&
+    endpoints.managementBaseURL &&
+    !sameOriginURL(endpoints.managementBaseURL, baseURL)
+  ) {
+    log(
+      'warn',
+      `[opencode-litellm] Not sending the LiteLLM sign-in to the management host ${endpoints.managementBaseURL} for provider "${providerId}": a sign-in token only goes to the proxy that issued it. Model metadata from that host is unavailable.`,
+    )
+  }
   const [modelsResult, infoResult] = await Promise.allSettled([
     discoverLiteLLMModels(baseURL, apiKey, customHeaders, endpoints),
-    fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints),
+    fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints, signInCredential),
   ])
 
   let discovered: LiteLLMModel[]
@@ -869,6 +884,7 @@ async function backgroundRefresh(cacheKey: string): Promise<void> {
           providerName: ctx.providerName,
         },
         ctx.endpoints,
+        ctx.session !== undefined,
       ),
       DISCOVERY_TIMEOUT_MS,
     )
@@ -1204,6 +1220,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
             capabilities,
             { formatModelNames, modelNameTemplate, providerId, providerName },
             endpoints,
+            Boolean(sso),
           ),
           DISCOVERY_TIMEOUT_MS,
         )
