@@ -1,3 +1,10 @@
+## [1.12.2](https://github.com/yuseferi/opencode-litellm/compare/v1.12.1...v1.12.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* finish the [#60](https://github.com/yuseferi/opencode-litellm/issues/60) discovery follow-ups ([#67](https://github.com/yuseferi/opencode-litellm/issues/67)) ([e8c51e3](https://github.com/yuseferi/opencode-litellm/commit/e8c51e3eefb5723fafbfe9c6e9cdd7b54ea05324)), closes [#66](https://github.com/yuseferi/opencode-litellm/issues/66)
+
 ## [1.12.1](https://github.com/yuseferi/opencode-litellm/compare/v1.12.0...v1.12.1) (2026-12-03)
 
 
