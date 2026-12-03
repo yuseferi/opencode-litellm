@@ -1,3 +1,10 @@
+## [1.12.1](https://github.com/yuseferi/opencode-litellm/compare/v1.12.0...v1.12.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* bound the health probe and keep sign-in tokens on their own origin ([#65](https://github.com/yuseferi/opencode-litellm/issues/65)) ([e63d997](https://github.com/yuseferi/opencode-litellm/commit/e63d997656087061a760b3ce69b29d196272ad3c)), closes [#60](https://github.com/yuseferi/opencode-litellm/issues/60) [#63](https://github.com/yuseferi/opencode-litellm/issues/63) [#64](https://github.com/yuseferi/opencode-litellm/issues/64)
+
 # [1.12.0](https://github.com/yuseferi/opencode-litellm/compare/v1.11.1...v1.12.0) (2026-12-03)
 
 
