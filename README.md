@@ -65,6 +65,9 @@ For a local LiteLLM proxy on port 4000, the base URL can be omitted and the
 plugin will detect it automatically. The [configuration section](#%EF%B8%8F-configuration)
 also shows how to configure a provider directly in `opencode.json`.
 
+On OpenCode V2, you can pair this with [Model Orchestrator](https://github.com/yuseferi/opencode-model-orchestrator):
+keep your main model and route routine subagent work to lower-cost models already discovered through LiteLLM.
+
 ## 🎯 Features
 
 | | |
