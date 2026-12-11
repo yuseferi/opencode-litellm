@@ -413,9 +413,15 @@ async function listenForCallback(
   )
   server.on('request', (request, response) => {
     response.setHeader('Cache-Control', 'no-store')
+    const target = request.url
+    if (!target?.startsWith('/')) {
+      response.writeHead(400).end('Invalid callback URL')
+      return
+    }
     let url: URL
     try {
-      url = new URL(request.url ?? '/', 'http://127.0.0.1')
+      // Append the origin-form target so a leading // remains part of the path.
+      url = new URL(`http://127.0.0.1${target}`)
     } catch {
       response.writeHead(400).end('Invalid callback URL')
       return

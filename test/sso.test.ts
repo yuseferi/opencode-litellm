@@ -506,7 +506,7 @@ describe('direct OIDC sign-in', () => {
     expect(() => parseOidcConfig({ ...base, redirectUri, callbackPort: '8400', redirectPorts: '8401' })).toThrow('redirect ports')
   })
 
-  it('uses the exact forwarded URI for authorization and exchange, with state and PKCE validation', async () => {
+  it.each(['/oauth/finish', '//oauth/finish'])('preserves the forwarded path %s with state and PKCE validation', async (path) => {
     const server = createServer().listen(0, '127.0.0.1')
     await once(server, 'listening')
     const address = server.address()
@@ -516,7 +516,7 @@ describe('direct OIDC sign-in', () => {
     await closed
 
     let nonce = ''
-    const redirectUri = 'https://callback.example.com:8443/oauth/finish'
+    const redirectUri = `https://callback.example.com:8443${path}`
     const calls = mockFetch({
       [`GET ${ISSUER}/.well-known/openid-configuration`]: discovery,
       [`POST ${ISSUER}/token`]: () => json({ id_token: jwt(claims({ nonce })) }),
@@ -528,7 +528,7 @@ describe('direct OIDC sign-in', () => {
     nonce = url.searchParams.get('nonce')!
     expect(url.searchParams.get('redirect_uri')).toBe(redirectUri)
 
-    const local = new URL(`http://127.0.0.1:${address.port}/oauth/finish`)
+    const local = new URL(`http://127.0.0.1:${address.port}${path}`)
     const state = url.searchParams.get('state')!
     expect((await realFetch(new URL('/callback', local))).status).toBe(404)
     local.search = new URLSearchParams({ state: 'wrong', code: 'example-code' }).toString()
