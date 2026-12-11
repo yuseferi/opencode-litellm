@@ -250,7 +250,7 @@ export async function registerLiteLLMIntegration(
               type: 'string',
               title: 'Client ID',
               description:
-                'A public client (no secret) for authorization code + PKCE with the redirect http://127.0.0.1:<port>/callback. The proxy must accept it as an audience.',
+                'A public client (no secret) for authorization code + PKCE with your registered redirect URI. The proxy must accept it as an audience.',
               required: true,
             },
             {
@@ -269,6 +269,28 @@ export async function registerLiteLLMIntegration(
                 'Loopback ports to try in order, for identity providers that only accept exact registered redirect URIs. Leave empty for any free port.',
               placeholder: '8400, 8401',
             },
+            {
+              key: 'redirectUri',
+              type: 'string',
+              format: 'uri',
+              title: 'Forwarded HTTPS redirect URI',
+              description: 'Optional. Register this exact URL with your identity provider and leave Redirect ports empty.',
+              placeholder: 'https://callback.example.com/oauth/callback',
+            },
+            {
+              key: 'callbackPort',
+              type: 'string',
+              title: 'Forwarded callback local port',
+              description: 'Required with a forwarded HTTPS redirect URI.',
+              placeholder: '18080',
+            },
+            {
+              key: 'callbackHost',
+              type: 'string',
+              title: 'Forwarded callback local address',
+              description: 'Optional with a forwarded HTTPS redirect URI. Use 127.0.0.1 or 0.0.0.0.',
+              placeholder: '127.0.0.1',
+            },
           ],
         },
         authorize: async (answer) => {
@@ -279,6 +301,9 @@ export async function registerLiteLLMIntegration(
             clientId: readAnswer(answer, 'clientId'),
             scope: readAnswer(answer, 'scope'),
             redirectPorts: readAnswer(answer, 'redirectPorts'),
+            redirectUri: readAnswer(answer, 'redirectUri'),
+            callbackPort: readAnswer(answer, 'callbackPort'),
+            callbackHost: readAnswer(answer, 'callbackHost'),
           })
           const authorization = await authorizeOidc(config)
           return toAuthorization(authorization, OIDC_METHOD_ID, {

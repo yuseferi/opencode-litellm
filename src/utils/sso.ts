@@ -44,6 +44,11 @@ export interface OidcConfig {
   clientId: string
   scope: string
   redirectPorts: number[]
+  forwarded?: {
+    uri: string
+    port: number
+    host: '127.0.0.1' | '0.0.0.0'
+  }
 }
 
 type Json = Record<string, unknown>
@@ -378,10 +383,15 @@ interface Loopback {
 }
 
 /**
- * Serves an RFC 8252 loopback redirect on 127.0.0.1 until `code` settles: on the first valid
- * callback, an OAuth error, the sign-in timeout, or `close()`.
+ * Receives an OAuth callback until the code settles, the sign-in times out, or the listener closes.
  */
-async function listenForCallback(label: string, ports: readonly number[]): Promise<Loopback> {
+async function listenForCallback(
+  label: string,
+  ports: readonly number[],
+  forwarded?: OidcConfig['forwarded'],
+): Promise<Loopback> {
+  const pathname = forwarded ? new URL(forwarded.uri).pathname : '/callback'
+
   const state = randomBytes(32).toString('base64url')
   const expiresAt = Date.now() + CALLBACK_TIMEOUT_MS
   const server = createServer()
@@ -403,14 +413,20 @@ async function listenForCallback(label: string, ports: readonly number[]): Promi
   )
   server.on('request', (request, response) => {
     response.setHeader('Cache-Control', 'no-store')
+    const target = request.url
+    if (!target?.startsWith('/')) {
+      response.writeHead(400).end('Invalid callback URL')
+      return
+    }
     let url: URL
     try {
-      url = new URL(request.url ?? '/', 'http://127.0.0.1')
+      // Append the origin-form target so a leading // remains part of the path.
+      url = new URL(`http://127.0.0.1${target}`)
     } catch {
       response.writeHead(400).end('Invalid callback URL')
       return
     }
-    if (url.pathname !== '/callback') {
+    if (url.pathname !== pathname) {
       response.writeHead(404).end()
       return
     }
@@ -418,7 +434,8 @@ async function listenForCallback(label: string, ports: readonly number[]): Promi
       response.writeHead(405, { Allow: 'GET' }).end()
       return
     }
-    if (!constantTimeEqual(url.searchParams.get('state'), state)) {
+    if (url.searchParams.getAll('state').length !== 1 ||
+        !constantTimeEqual(url.searchParams.get('state'), state)) {
       response.writeHead(400).end('Invalid OAuth state')
       return
     }
@@ -432,7 +449,7 @@ async function listenForCallback(label: string, ports: readonly number[]): Promi
       return
     }
     const authorizationCode = url.searchParams.get('code')
-    if (!authorizationCode) {
+    if (!authorizationCode || url.searchParams.getAll('code').length !== 1) {
       response.writeHead(400).end('Missing OAuth code')
       return
     }
@@ -443,12 +460,12 @@ async function listenForCallback(label: string, ports: readonly number[]): Promi
     settle({ code: authorizationCode })
   })
   // Try each pre-registered port in order; without any, the OS assigns one (RFC 8252 §7.3).
-  const candidates = ports.length > 0 ? ports : [0]
+  const candidates = forwarded ? [forwarded.port] : ports.length > 0 ? ports : [0]
   for (const [index, port] of candidates.entries()) {
     try {
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject)
-        server.listen(port, '127.0.0.1', () => {
+        server.listen(port, forwarded?.host ?? '127.0.0.1', () => {
           server.off('error', reject)
           resolve()
         })
@@ -469,7 +486,7 @@ async function listenForCallback(label: string, ports: readonly number[]): Promi
   // A later server error, such as EMFILE on accept, ends the sign-in instead of crashing OpenCode.
   server.on('error', (error) => settle({ error }))
   return {
-    redirectUri: `http://127.0.0.1:${address.port}/callback`,
+    redirectUri: forwarded?.uri ?? `http://127.0.0.1:${address.port}/callback`,
     state,
     expiresAt,
     code,
@@ -829,6 +846,9 @@ export function parseOidcConfig(raw: {
   clientId?: string
   scope?: string
   redirectPorts?: string
+  redirectUri?: string
+  callbackPort?: string
+  callbackHost?: string
 }): OidcConfig {
   const invalid = (field: string, expected: string) =>
     new Error(`Invalid OIDC ${field}: expected ${expected}`)
@@ -839,12 +859,38 @@ export function parseOidcConfig(raw: {
   const scope = raw.scope?.trim() || 'openid'
   if (!scope.split(/\s+/).includes('openid'))
     throw invalid('scopes', 'a space-separated list that includes "openid"')
+  const callbackUri = raw.redirectUri?.trim()
+  const callbackPort = raw.callbackPort?.trim()
+  const callbackHost = raw.callbackHost?.trim() || '127.0.0.1'
+  if (callbackUri || callbackPort || raw.callbackHost?.trim()) {
+    const uri = httpsUrl(callbackUri, { allowQuery: false })
+    if (!uri || !uri.startsWith('https://') || /[\s\\]/.test(uri)) {
+      throw invalid('redirect URI', 'an https URL without credentials, query, or fragment')
+    }
+    if (!callbackPort || !validPort(callbackPort)) {
+      throw invalid('callback port', 'a local port number from 1 to 65535')
+    }
+    if (callbackHost !== '127.0.0.1' && callbackHost !== '0.0.0.0') {
+      throw invalid('callback host', '127.0.0.1 or 0.0.0.0')
+    }
+    if (raw.redirectPorts?.trim()) {
+      throw invalid('redirect ports', 'loopback ports only when no forwarded redirect URI is set')
+    }
+    return {
+      issuer, clientId, scope, redirectPorts: [],
+      forwarded: { uri, port: Number(callbackPort), host: callbackHost },
+    }
+  }
   const ports = (raw.redirectPorts ?? '').split(/[\s,]+/).filter(Boolean)
   // Digits only: Number() would also take forms like 0x10 or 1e3.
-  if (!ports.every((port) => /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
+  if (!ports.every(validPort)) {
     throw invalid('redirect ports', 'port numbers from 1 to 65535')
   }
   return { issuer, clientId, scope, redirectPorts: ports.map(Number) }
+}
+
+function validPort(port: string): boolean {
+  return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535
 }
 
 async function discoverOidc(
@@ -883,7 +929,7 @@ export async function authorizeOidc(config: OidcConfig): Promise<SsoAuthorizatio
   const discovery = await discoverOidc(config.issuer)
   const verifier = randomBytes(32).toString('base64url')
   const nonce = randomBytes(32).toString('base64url')
-  const callback = await listenForCallback('OIDC', config.redirectPorts)
+  const callback = await listenForCallback('OIDC', config.redirectPorts, config.forwarded)
   const url = new URL(discovery.authorizationEndpoint)
   for (const [key, value] of Object.entries({
     response_type: 'code',
@@ -900,8 +946,9 @@ export async function authorizeOidc(config: OidcConfig): Promise<SsoAuthorizatio
   return {
     mode: 'auto',
     url: url.toString(),
-    instructions:
-      'Sign in with your identity provider in your browser, on the machine that runs OpenCode.',
+    instructions: config.forwarded
+      ? 'Sign in with your identity provider in your browser, then return to OpenCode.'
+      : 'Sign in with your identity provider in your browser, on the machine that runs OpenCode.',
     expiresAt: callback.expiresAt,
     callback: handled(
       callback.code.then(async (code) => {

@@ -166,7 +166,7 @@ describe('connect dialog integration', () => {
     expect(methods.map((entry) => entry.method.form?.map((field) => field.key))).toEqual([
       ['baseURL', 'providerID'],
       ['baseURL', 'providerID', 'team'],
-      ['baseURL', 'providerID', 'issuer', 'clientId', 'scope', 'redirectPorts'],
+      ['baseURL', 'providerID', 'issuer', 'clientId', 'scope', 'redirectPorts', 'redirectUri', 'callbackPort', 'callbackHost'],
     ])
     expect(methods.flatMap((entry) => entry.method.form ?? []).every((field) => field.type === 'string')).toBe(true)
     for (const entry of methods.slice(1)) {

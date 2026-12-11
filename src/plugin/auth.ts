@@ -251,7 +251,7 @@ export function liteLLMAuthHook(providerID: string, target: () => SignInTarget):
             type: 'text',
             key: 'clientId',
             message:
-              'Public client ID (no secret) for the redirect http://127.0.0.1:<port>/callback',
+              'Public client ID (no secret) registered for your redirect URI',
           },
           {
             type: 'select',
@@ -276,7 +276,7 @@ export function liteLLMAuthHook(providerID: string, target: () => SignInTarget):
           {
             type: 'select',
             key: 'ports',
-            message: 'Redirect port',
+            message: 'Redirect method',
             options: [
               { label: 'Any free port', value: 'any' },
               {
@@ -284,6 +284,7 @@ export function liteLLMAuthHook(providerID: string, target: () => SignInTarget):
                 value: 'specific',
                 hint: 'for identity providers that only accept exact registered redirect URIs',
               },
+              { label: 'Forwarded HTTPS callback…', value: 'forwarded' },
             ],
           },
           {
@@ -292,6 +293,30 @@ export function liteLLMAuthHook(providerID: string, target: () => SignInTarget):
             message: 'Ports to try, in order',
             placeholder: '8400, 8401',
             when: { key: 'ports', op: 'eq', value: 'specific' },
+          },
+          {
+            type: 'text',
+            key: 'redirectUri',
+            message: 'HTTPS redirect URI registered with the identity provider',
+            placeholder: 'https://callback.example.com/oauth/callback',
+            when: { key: 'ports', op: 'eq', value: 'forwarded' },
+          },
+          {
+            type: 'text',
+            key: 'callbackPort',
+            message: 'Local port the HTTPS forward connects to',
+            placeholder: '18080',
+            when: { key: 'ports', op: 'eq', value: 'forwarded' },
+          },
+          {
+            type: 'select',
+            key: 'callbackHost',
+            message: 'Local callback listener address',
+            options: [
+              { label: 'Loopback (127.0.0.1)', value: '127.0.0.1' },
+              { label: 'All interfaces (0.0.0.0)', value: '0.0.0.0' },
+            ],
+            when: { key: 'ports', op: 'eq', value: 'forwarded' },
           },
         ],
         authorize: async (inputs = {}) => {
@@ -302,6 +327,9 @@ export function liteLLMAuthHook(providerID: string, target: () => SignInTarget):
             clientId: text(inputs.clientId),
             scope: inputs.scope === 'other' ? text(inputs.customScope) : text(inputs.scope),
             redirectPorts: inputs.ports === 'specific' ? text(inputs.redirectPorts) : undefined,
+            redirectUri: inputs.ports === 'forwarded' ? text(inputs.redirectUri) : undefined,
+            callbackPort: inputs.ports === 'forwarded' ? text(inputs.callbackPort) : undefined,
+            callbackHost: inputs.ports === 'forwarded' ? text(inputs.callbackHost) : undefined,
           })
           return toAuthResult(await authorizeOidc(config), baseURL)
         },
