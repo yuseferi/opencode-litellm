@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   authorizeLiteLLM,
@@ -489,6 +491,56 @@ describe('direct OIDC sign-in', () => {
       },
     })
     expect(new URLSearchParams(calls.at(-1)!.body).get('code_verifier')).toBeTruthy()
+  })
+
+  it('validates forwarded callback settings', () => {
+    const base = { issuer: ISSUER, clientId: 'example-client' }
+    for (const redirectUri of ['http://callback.example.com/done', 'https://user@callback.example.com/done',
+      'https://callback.example.com/done?value=1', 'https://callback.example.com/done#fragment']) {
+      expect(() => parseOidcConfig({ ...base, redirectUri, callbackPort: '8400' })).toThrow('redirect URI')
+    }
+    const redirectUri = 'https://callback.example.com/done'
+    expect(() => parseOidcConfig({ ...base, redirectUri })).toThrow('callback port')
+    expect(() => parseOidcConfig({ ...base, redirectUri, callbackPort: '0' })).toThrow('callback port')
+    expect(() => parseOidcConfig({ ...base, redirectUri, callbackPort: '8400', callbackHost: 'localhost' })).toThrow('callback host')
+    expect(() => parseOidcConfig({ ...base, redirectUri, callbackPort: '8400', redirectPorts: '8401' })).toThrow('redirect ports')
+  })
+
+  it('uses the exact forwarded URI for authorization and exchange, with state and PKCE validation', async () => {
+    const server = createServer().listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('expected a local TCP port')
+    const closed = once(server, 'close')
+    server.close()
+    await closed
+
+    let nonce = ''
+    const redirectUri = 'https://callback.example.com:8443/oauth/finish'
+    const calls = mockFetch({
+      [`GET ${ISSUER}/.well-known/openid-configuration`]: discovery,
+      [`POST ${ISSUER}/token`]: () => json({ id_token: jwt(claims({ nonce })) }),
+    })
+    const authorization = await authorizeOidc(parseOidcConfig({
+      issuer: ISSUER, clientId: 'example-client', redirectUri, callbackPort: String(address.port),
+    }))
+    const url = new URL(authorization.url)
+    nonce = url.searchParams.get('nonce')!
+    expect(url.searchParams.get('redirect_uri')).toBe(redirectUri)
+
+    const local = new URL(`http://127.0.0.1:${address.port}/oauth/finish`)
+    const state = url.searchParams.get('state')!
+    expect((await realFetch(new URL('/callback', local))).status).toBe(404)
+    local.search = new URLSearchParams({ state: 'wrong', code: 'example-code' }).toString()
+    expect((await realFetch(local)).status).toBe(400)
+    expect(calls).toHaveLength(1)
+    local.searchParams.set('state', state)
+    expect((await realFetch(local)).status).toBe(200)
+    await expect(autoCallback(authorization)).resolves.toMatchObject({ access: jwt(claims({ nonce })) })
+    const tokenBody = new URLSearchParams(calls.at(-1)!.body)
+    expect(tokenBody.get('redirect_uri')).toBe(redirectUri)
+    expect(createHash('sha256').update(tokenBody.get('code_verifier')!).digest('base64url'))
+      .toBe(url.searchParams.get('code_challenge'))
   })
 
   it('refuses an id_token issued to another client or for another login', async () => {
