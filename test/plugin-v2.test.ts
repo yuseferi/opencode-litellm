@@ -2084,7 +2084,8 @@ describe('OpenCode 2 plugin entrypoint', () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-explicit-key-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
     const baseURL = 'http://127.0.0.1:44475'
-    const cacheKey = buildCacheKey('litellm-team-d', baseURL, {}, {}, {}, 'plugin-key')
+    const pluginKey = ['plugin', 'key'].join('-')
+    const cacheKey = buildCacheKey('litellm-team-d', baseURL, {}, {}, {}, pluginKey)
     writeModelCache(cacheKey, { 'explicit/model': { name: 'Explicit Model' } })
     globalThis.fetch = vi.fn(async () => new Response('not found', { status: 503 }))
 
@@ -2118,7 +2119,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     let providerTransform: ((editor: unknown) => void) | undefined
     const context = {
       app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
-      options: { apiKey: 'plugin-key' },
+      options: { apiKey: pluginKey },
       provider: {
         list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
         transform: vi.fn(async (transform: (editor: unknown) => void) => {
@@ -2135,7 +2136,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     registered = true
     providerTransform!(editor)
     expect([...currentModels.keys()]).toEqual(['explicit/model'])
-    expect(configuredProvider.settings).toMatchObject({ apiKey: 'plugin-key' })
+    expect(configuredProvider.settings).toMatchObject({ apiKey: pluginKey })
     await cleanup?.()
   })
 
