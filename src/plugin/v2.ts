@@ -33,7 +33,7 @@ import {
   readDiscoveryEndpoints,
   type DiscoveryEndpoints,
 } from '../utils/litellm-api'
-import { getOpenCodeStoredApiKey } from '../utils/opencode-auth'
+import { getOpenCodeStoredApiKey, getOpenCodeStoredApiKeySync } from '../utils/opencode-auth'
 import { sameProxy } from '../utils/sso'
 import { parseModelCapabilities } from '../utils/model-capabilities'
 import type { ModelCapabilities } from '../utils/model-capabilities'
@@ -93,6 +93,8 @@ interface ProviderSource {
   signInCredential: boolean
   baseURL: string
   apiKey?: string
+  /** Explicit config key (provider settings or plugin options), if any. */
+  explicitApiKey?: string
   customHeaders?: Record<string, string>
   credentialReloadRequired: boolean
   refreshRequired: boolean
@@ -113,6 +115,13 @@ interface ProviderSource {
    * still pending, so a transient reload failure does not strand it.
    */
   pendingPublication: boolean
+  /**
+   * True for a provisional source hydrated synchronously from the disk cache
+   * inside the provider transform while the host re-registers configured
+   * providers. It keeps the models available across the reload gap, and stays
+   * pending so the next reconcile replaces it with the authoritative source.
+   */
+  cacheOnly: boolean
   filters: ModelFilters
   capabilities: ModelCapabilities
   compatibility: ModelCompatibility
@@ -491,8 +500,24 @@ function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   // Connection-managed credentials are resolved only for discovery. They
   // must not be materialized into provider settings: OpenCode owns
   // credential injection for integrated providers. Explicit credentials
-  // (provider settings, plugin options, env) still flow through.
-  if (source.apiKey && !source.usesConnectionCredential) settings.apiKey = source.apiKey
+  // (provider settings, plugin options, env) still flow through. A cache-only
+  // hydration source only carries a key it actually read from explicit
+  // settings; keys derived from the environment/auth store must not be
+  // written back and mistaken for explicit config by the next reconcile.
+  if (source.cacheOnly) {
+    if (source.explicitApiKey !== undefined) {
+      settings.apiKey = source.explicitApiKey
+    } else if (source.apiKey && !source.usesConnectionCredential) {
+      // The runtime needs the env/stored credential during the reload gap, but
+      // reconciliation is told this key is provisional so it still prefers a
+      // saved connection over it.
+      settings.apiKey = source.apiKey
+    } else {
+      delete settings.apiKey
+    }
+  } else if (source.apiKey && !source.usesConnectionCredential) {
+    settings.apiKey = source.apiKey
+  }
   return settings
 }
 
@@ -539,6 +564,8 @@ async function makeProviderSource(
   context: Context,
   provider: ProviderInfo | undefined,
   pluginOptions: Record<string, unknown>,
+  connectedConfigs?: Map<string, ConnectedLiteLLM | undefined>,
+  provisionalApiKeys?: Map<string, string>,
 ): Promise<ProviderSource | null> {
   const providerSettings = asRecord(provider?.settings)
   const settings = { ...pluginOptions, ...providerSettings }
@@ -569,6 +596,7 @@ async function makeProviderSource(
   let connectedIntegrationID: string | undefined
   for (const candidateID of integrationCandidates) {
     const candidate = await readConnectedConfig(context, candidateID)
+    connectedConfigs?.set(candidateID, candidate)
     // A base URL configured for another proxy turns the sign-in off.
     if (
       !candidate ||
@@ -588,7 +616,22 @@ async function makeProviderSource(
   // box auth store — which wins over the pod environment. The env is a
   // box-level fallback for users who have not saved a credential, never an
   // override of the user's explicit choice.
-  const settingsApiKey = readString(providerSettings.apiKey) ?? readString(pluginOptions.apiKey)
+  const rawSettingsApiKey = readString(providerSettings.apiKey)
+  const provisionalApiKey = provider ? provisionalApiKeys?.get(provider.id) : undefined
+  // A cache-only hydration may have written an env/stored key into the live
+  // provider settings for in-flight requests. Recognize and ignore it here so
+  // reconciliation still selects a saved connection credential.
+  const configuredApiKey =
+    rawSettingsApiKey !== undefined && rawSettingsApiKey !== provisionalApiKey
+      ? rawSettingsApiKey
+      : undefined
+  const settingsApiKey = configuredApiKey ?? readString(pluginOptions.apiKey)
+  if (provisionalApiKey !== undefined && rawSettingsApiKey === provisionalApiKey) {
+    // Do not carry the provisional runtime key into the source-owned settings;
+    // a later credential switch reads that copy as explicit configuration.
+    if (settingsApiKey !== undefined) settings.apiKey = settingsApiKey
+    else delete settings.apiKey
+  }
   const envApiKey = process.env.LITELLM_API_KEY ?? process.env.LITELLM_MASTER_KEY
   // The key OpenCode stored for this provider in the box auth store — the
   // `/connect` journey on boxes that still keep `auth.json`. OpenCode 2.3 keeps
@@ -691,8 +734,10 @@ async function makeProviderSource(
     refreshRequired: false,
     fromFallback: provider === undefined,
     pendingPublication: true,
+    cacheOnly: false,
     baseURL,
     apiKey,
+    explicitApiKey: settingsApiKey,
     customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
     filters,
     capabilities,
@@ -712,6 +757,184 @@ async function makeProviderSource(
     publishedModels: new Map<string, Model.Info>(),
     supersededModels: undefined,
   }
+}
+
+/**
+ * Read a provider record from an editor.list() entry. The host returns
+ * `{ provider, models }` records; accept a bare provider info too so callers
+ * (and older test doubles) that expose the provider directly still work.
+ */
+function providerFromEditorEntry(entry: unknown): ProviderInfo | undefined {
+  if (!entry || typeof entry !== 'object') return undefined
+  const record = entry as { provider?: unknown; info?: unknown; id?: unknown }
+  const candidate =
+    record.provider && typeof record.provider === 'object'
+      ? record.provider
+      : record.info && typeof record.info === 'object'
+        ? record.info
+        : entry
+  const id = (candidate as { id?: unknown }).id
+  return typeof id === 'string' ? (candidate as ProviderInfo) : undefined
+}
+
+/**
+ * Synchronously build a provisional source for a configured provider from the
+ * warm disk cache. OpenCode 2 re-registers user-configured providers after
+ * plugin setup and runs the provider transform while doing so; without this,
+ * their models are absent until the async reconcile finishes and calls
+ * `reload()`, which can fail an in-flight session with "Model unavailable".
+ *
+ * Only credentials that can be resolved synchronously are considered (the
+ * snapshot of connection reads captured during setup, explicit settings/env
+ * keys, and the stored auth file). Returns null on a cache miss or when the
+ * base URL needs async connection/auto-detection; the normal discovery path
+ * remains authoritative and replaces this source on the next reconcile.
+ */
+function makeCachedProviderSource(
+  provider: ProviderInfo,
+  pluginOptions: Record<string, unknown>,
+  connectedConfigs: ReadonlyMap<string, ConnectedLiteLLM | undefined>,
+): ProviderSource | null {
+  const providerSettings = asRecord(provider.settings)
+  const settings = { ...pluginOptions, ...providerSettings }
+  const customHeaders = providerHeaders(pluginOptions, settings, provider)
+  const configuredBaseURL = readString(settings.baseURL)
+  const id = provider.id
+  const integrationCandidates: string[] = []
+  if (provider.integrationID) {
+    integrationCandidates.push(provider.integrationID)
+  } else {
+    integrationCandidates.push(id)
+    if (id !== LITELLM_INTEGRATION_ID) integrationCandidates.push(LITELLM_INTEGRATION_ID)
+  }
+  let connected: ConnectedLiteLLM | undefined
+  let connectedIntegrationID: string | undefined
+  for (const candidateID of integrationCandidates) {
+    const candidate = connectedConfigs.get(candidateID)
+    if (
+      !candidate ||
+      (candidate.credentialID && !signInReaches(candidate.baseURL, configuredBaseURL))
+    ) {
+      continue
+    }
+    connected = candidate
+    connectedIntegrationID = candidateID
+    break
+  }
+  const envBaseURL = process.env.LITELLM_BASE_URL?.trim()
+  const baseURL = configuredBaseURL
+    ? normalizeBaseURL(configuredBaseURL)
+    : connected?.baseURL
+      ? normalizeBaseURL(connected.baseURL)
+      : envBaseURL
+        ? normalizeBaseURL(envBaseURL)
+        : undefined
+  if (!baseURL) return null
+
+  const connectedApiKey = connected?.apiKey
+  const settingsApiKey = readString(providerSettings.apiKey) ?? readString(pluginOptions.apiKey)
+  const envApiKey = process.env.LITELLM_API_KEY ?? process.env.LITELLM_MASTER_KEY
+  const storedKey = getOpenCodeStoredApiKeySync(id)
+  const usesConnectionCredential = settingsApiKey === undefined && connectedApiKey !== undefined
+  const signInCredential = usesConnectionCredential && connected?.signIn === true
+  const integrationID =
+    provider.integrationID ??
+    (usesConnectionCredential ? connectedIntegrationID : undefined)
+  const apiKey = settingsApiKey ?? connectedApiKey ?? storedKey ?? envApiKey
+  const filters = readModelFilters(settings)
+  const capabilities = parseModelCapabilities(settings.modelCapabilities)
+  const compatibility = parseModelCompatibility(settings.modelCompatibility)
+  const formatModelNames = readFormatModelNames(settings)
+  const modelNameTemplate = readModelNameTemplate(settings)
+  const providerName = provider.name || id
+  const naming = { formatModelNames, modelNameTemplate, providerId: id, providerName }
+  const endpoints = readDiscoveryEndpoints(settings)
+  const cacheKey = buildCacheKey(
+    id,
+    baseURL,
+    filters,
+    capabilities,
+    naming,
+    (usesConnectionCredential ? connected?.credentialID : undefined) ?? apiKey,
+    endpoints,
+  )
+  const cacheEntry = readModelCacheEntry(cacheKey)
+  if (!cacheEntry || Object.keys(cacheEntry.models).length === 0) return null
+  const providerPackage = provider.package || OPENAI_COMPATIBLE_PACKAGE
+  const models = toProviderModels(id, cacheEntry.models, {
+    providerPackage,
+    responsesIds: new Set(cacheEntry.responsesIds),
+    hints: cacheEntry.hints,
+    compatibility,
+  })
+  if (models.length === 0) return null
+  logInfo(
+    `[opencode-litellm] Loaded ${models.length} models from cache for provider "${id}" (${baseURL}) during registration; refresh continues in the background.`,
+  )
+  return {
+    id,
+    name: provider.name || 'LiteLLM (proxy)',
+    activation: provider.activation ?? 'enabled',
+    package: providerPackage,
+    settings,
+    headers: customHeaders,
+    integrationID,
+    usesConnectionCredential,
+    signInCredential,
+    credentialReloadRequired: false,
+    refreshRequired: false,
+    fromFallback: false,
+    pendingPublication: true,
+    cacheOnly: true,
+    baseURL,
+    apiKey,
+    explicitApiKey: settingsApiKey,
+    customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+    filters,
+    capabilities,
+    compatibility,
+    formatModelNames,
+    modelNameTemplate,
+    providerName,
+    endpoints,
+    cacheKey,
+    models,
+    ownedModelIds: new Set<string>(),
+    publishedModels: new Map<string, Model.Info>(),
+    supersededModels: undefined,
+  }
+}
+
+/**
+ * Capture active connections before the provider transform can run. During
+ * setup the host has not registered configured providers yet, so the source
+ * construction path only sees the plugin's own integration. Prefetch the
+ * integrations the host exposes (including provider-specific LiteLLM
+ * integrations such as `litellm-team-a`) so synchronous hydration can
+ * reproduce the exact credential-keyed cache identity.
+ */
+async function captureConnectedConfigs(
+  context: Context,
+  connectedConfigs: Map<string, ConnectedLiteLLM | undefined>,
+): Promise<void> {
+  const integrationIDs = new Set<string>()
+  try {
+    if (typeof context.integration?.list === 'function') {
+      const listed = await context.integration.list()
+      for (const integration of listed?.data ?? []) {
+        const id = readString((integration as { id?: unknown }).id)
+        if (id && isLiteLLMProvider(id, {})) integrationIDs.add(id)
+      }
+    }
+  } catch {
+    // Integration listing is host-dependent and best-effort.
+  }
+  await Promise.all(
+    [...integrationIDs].map(async (integrationID) => {
+      if (connectedConfigs.has(integrationID)) return
+      connectedConfigs.set(integrationID, await readConnectedConfig(context, integrationID))
+    }),
+  )
 }
 
 function logInfo(message: string): void {
@@ -853,7 +1076,7 @@ async function refreshConnectionCredential(
     ) {
       connectionKey = undefined
     }
-    const settingsApiKey = readString(source.settings.apiKey)
+    const settingsApiKey = source.explicitApiKey
     let nextKey: string | undefined
     let nextUsesConnection: boolean
     let nextSignIn: boolean
@@ -900,7 +1123,12 @@ async function refreshProviderSources(
   sources: ProviderSource[],
   inFlight: Map<string, Promise<void>>,
 ): Promise<void> {
-  const pendingCredentialReload = sources.filter((source) => source.credentialReloadRequired)
+  // Cache-only sources are provisional: reconcile replaces them with an
+  // authoritative source on fresh connection data. Refreshing one before that
+  // could adopt a new credential while retaining the old credential's cache
+  // key and misfile its inventory under the previous credential.
+  const refreshable = sources.filter((source) => !source.cacheOnly)
+  const pendingCredentialReload = refreshable.filter((source) => source.credentialReloadRequired)
   if (pendingCredentialReload.length > 0) {
     try {
       await context.provider.reload()
@@ -912,7 +1140,7 @@ async function refreshProviderSources(
     }
   }
 
-  await Promise.all(sources.map((source) => refreshProviderSource(context, source, inFlight)))
+  await Promise.all(refreshable.map((source) => refreshProviderSource(context, source, inFlight)))
 }
 
 /**
@@ -951,6 +1179,8 @@ async function reconcileProviderSources(
   context: Context,
   pluginOptions: Record<string, unknown>,
   sources: Map<string, ProviderSource>,
+  connectedConfigs?: Map<string, ConnectedLiteLLM | undefined>,
+  provisionalApiKeys?: Map<string, string>,
 ): Promise<ProviderSource[]> {
   const changed: ProviderSource[] = []
   for (const provider of await listMatchingProviders(context)) {
@@ -958,7 +1188,13 @@ async function reconcileProviderSources(
     // Skip sources that are both configured (not a fallback) and already
     // published; a pending configured source must be returned so it is retried.
     if (existing && !existing.fromFallback && !existing.pendingPublication) continue
-    const source = await makeProviderSource(context, provider, pluginOptions)
+    const source = await makeProviderSource(
+      context,
+      provider,
+      pluginOptions,
+      connectedConfigs,
+      provisionalApiKeys,
+    )
     if (!source) continue
     // A source replacing this id's predecessor inherits its provenance
     // record: the exact entries the predecessor published (or an inherited
@@ -1054,6 +1290,14 @@ const definition = Plugin.define({
 
     const pluginOptions = asRecord(context.options)
     const sources = new Map<string, ProviderSource>()
+    // Last connected-config reads seen during setup and reconciliation. The
+    // provider transform runs synchronously, so it uses this snapshot to
+    // rebuild a configured provider's cache key while the host re-registers it.
+    const connectedConfigs = new Map<string, ConnectedLiteLLM | undefined>()
+    // Keys written into live provider settings only for the reload gap by a
+    // cache-only hydration: runtime requests authenticate with them, while
+    // reconciliation recognizes and ignores them when resolving explicit config.
+    const provisionalApiKeys = new Map<string, string>()
     // Providers the dialog replaced under a new id; the transform below
     // removes them from the registry on the next reload.
     const staleProviderIds = new Set<string>()
@@ -1068,11 +1312,22 @@ const definition = Plugin.define({
     // First pass. On OpenCode 2 the host has not registered user-configured
     // providers yet, so this typically finds only built-ins; the event loop
     // below reconciles again when they appear.
-    await reconcileProviderSources(context, pluginOptions, sources)
+    await reconcileProviderSources(
+      context,
+      pluginOptions,
+      sources,
+      connectedConfigs,
+      provisionalApiKeys,
+    )
     // With no configured provider, fall back to purely option/env-driven
     // discovery so `LITELLM_BASE_URL` and plugin options keep working.
     if (sources.size === 0) {
-      const fallback = await makeProviderSource(context, undefined, pluginOptions)
+      const fallback = await makeProviderSource(
+        context,
+        undefined,
+        pluginOptions,
+        connectedConfigs,
+      )
       if (fallback) sources.set(fallback.id, fallback)
     }
     if (sources.size === 0) {
@@ -1080,12 +1335,38 @@ const definition = Plugin.define({
         '[opencode-litellm] No LiteLLM proxy found. Configure providers.litellm.settings.baseURL or start LiteLLM on port 4000/8000/8080.',
       )
     }
+    // The transform runs synchronously when the host registers configured
+    // providers. Resolve any provider-specific connections now so hydration
+    // can compute their credential-scoped cache key.
+    await captureConnectedConfigs(context, connectedConfigs)
 
     const providerRegistration = await context.provider.transform((editor) => {
       // Sources replaced under a different id leave their registry entries
       // behind; drop them before publishing the current sources.
       for (const id of staleProviderIds) editor.remove(id)
       staleProviderIds.clear()
+
+      // On an instance reload the host registers configured providers after
+      // setup and runs this transform. Hydrate them from the warm disk cache
+      // right away so a session mid-turn never sees an empty model list while
+      // the async reconcile is still building the authoritative source.
+      for (const entry of editor.list()) {
+        const provider = providerFromEditorEntry(entry)
+        if (!provider) continue
+        if (!isLiteLLMProvider(provider.id, asRecord(provider.settings))) continue
+        if (sources.has(provider.id)) continue
+        const hydrated = makeCachedProviderSource(provider, pluginOptions, connectedConfigs)
+        if (!hydrated) continue
+        if (
+          hydrated.explicitApiKey === undefined &&
+          hydrated.apiKey &&
+          !hydrated.usesConnectionCredential
+        ) {
+          provisionalApiKeys.set(hydrated.id, hydrated.apiKey)
+        }
+        sources.set(hydrated.id, hydrated)
+      }
+
       for (const source of sources.values()) {
         const current = editor.get(source.id)
         if (current) {
@@ -1122,6 +1403,7 @@ const definition = Plugin.define({
           // source use the steady-state semantics alone.
           source.supersededModels = undefined
           editor.models.set(source.id, merged.models)
+          if (!source.cacheOnly) provisionalApiKeys.delete(source.id)
         } else {
           source.ownedModelIds = new Set(source.models.map((model) => model.id))
           source.publishedModels = new Map(
@@ -1147,11 +1429,16 @@ const definition = Plugin.define({
             },
             models: source.models,
           })
+          if (!source.cacheOnly) provisionalApiKeys.delete(source.id)
         }
       }
       // The initial transform is itself the publication step for sources built
-      // during setup, so they are no longer "pending" after this point.
-      for (const source of sources.values()) source.pendingPublication = false
+      // during setup, so they are no longer "pending" after this point. A
+      // cache-hydrated source stays pending so reconcile replaces it with the
+      // authoritative source (and its refreshed credential/base URL) soon.
+      for (const source of sources.values()) {
+        if (!source.cacheOnly) source.pendingPublication = false
+      }
     })
 
     const controller = new AbortController()
@@ -1170,7 +1457,13 @@ const definition = Plugin.define({
       // it instead of skipping it forever after a transient reload failure.
       let pending: ProviderSource[]
       try {
-        pending = await reconcileProviderSources(context, pluginOptions, sources)
+        pending = await reconcileProviderSources(
+          context,
+          pluginOptions,
+          sources,
+          connectedConfigs,
+          provisionalApiKeys,
+        )
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         logInfo(`[opencode-litellm] Could not reconcile configured providers: ${message}`)
@@ -1179,7 +1472,10 @@ const definition = Plugin.define({
       if (pending.length === 0) return
       try {
         await context.provider.reload()
-        for (const source of pending) source.pendingPublication = false
+        for (const source of pending) {
+          source.pendingPublication = false
+          provisionalApiKeys.delete(source.id)
+        }
         logInfo(
           `[opencode-litellm] Registered ${pending.length} newly configured LiteLLM provider(s).`,
         )
@@ -1220,6 +1516,23 @@ const definition = Plugin.define({
             continue
           }
           if (event.type === 'credential.switched') {
+            // A switch can invalidate the connection snapshot used by
+            // synchronous cache hydration; later hydrations fall back to
+            // explicit/stored/env credentials until reconciliation re-reads.
+            connectedConfigs.clear()
+            // A cache-only source is still provisional. Rebuild it from the
+            // freshly switched credential now instead of refreshing it under
+            // the old cache identity or waiting for another event.
+            if (
+              [...sources.values()].some(
+                (source) =>
+                  source.cacheOnly &&
+                  (source.integrationID === undefined ||
+                    source.integrationID === event.data.integrationID),
+              )
+            ) {
+              await reconcileAndReload()
+            }
             // Sources the plugin built from the dialog re-derive everything
             // (key, baseURL, provider id) from the active connection, so a
             // reconnect can legitimately move them to a different gateway.
@@ -1234,7 +1547,10 @@ const definition = Plugin.define({
             )
             const changedSources = (await Promise.all(
               [...sources.values()]
-                .filter((source) => source.integrationID === event.data.integrationID)
+                .filter(
+                  (source) =>
+                    source.integrationID === event.data.integrationID && !source.cacheOnly,
+                )
                 .map(async (source) =>
                   (await refreshConnectionCredential(context, source)) ? source : undefined,
                 ),
