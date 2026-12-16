@@ -1708,6 +1708,193 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('hydrates a configured provider from cache while the host re-registers it (#70)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-reload-hydrate-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44471'
+    const apiKey = 'example-api-key'
+    const cacheKey = buildCacheKey('litellm-team-a', baseURL, {}, {}, {}, apiKey)
+    writeModelCache(cacheKey, {
+      'anthropic/claude-3-5-sonnet': {
+        name: 'Claude 3.5 Sonnet',
+        limit: { context: 200000, output: 8192 },
+        modalities: { input: ['text'], output: ['text'] },
+        cost: { input: 3, output: 15 },
+      },
+    })
+
+    // Setup cannot see the configured provider yet; probe attempts fail so the
+    // only model source is the warm disk cache.
+    globalThis.fetch = vi.fn(async () => new Response('not found', { status: 503 }))
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>
+
+    const configuredProvider = {
+      id: 'litellm-team-a',
+      name: 'Team A',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey },
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>([
+      ['curated-model', { id: 'curated-model', name: 'Curated Model' }],
+    ])
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    let releaseProviderUpdated!: () => void
+    const providerUpdated = new Promise<void>((resolve) => {
+      releaseProviderUpdated = resolve
+    })
+    const providerList = vi.fn(async () => ({
+      data: registered ? [configuredProvider] : [],
+    }))
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: {},
+      provider: {
+        list: providerList,
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            await providerUpdated
+            yield { type: 'provider.updated' }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    fetchMock.mockClear()
+    reload.mockClear()
+
+    // The host re-registers the configured provider and runs the transform
+    // immediately, before provider.updated triggers the async reconcile.
+    registered = true
+    providerTransform!(editor)
+
+    expect([...currentModels.keys()].sort()).toEqual([
+      'anthropic/claude-3-5-sonnet',
+      'curated-model',
+    ])
+    expect(currentModels.get('anthropic/claude-3-5-sonnet')).toMatchObject({
+      id: 'anthropic/claude-3-5-sonnet',
+      name: 'Claude 3.5 Sonnet',
+      limit: { context: 200000, output: 8192 },
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+
+    // The authoritative reconcile still runs afterwards, replaces the
+    // provisional source and keeps both curated and cached models.
+    releaseProviderUpdated()
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect([...currentModels.keys()].sort()).toEqual([
+      'anthropic/claude-3-5-sonnet',
+      'curated-model',
+    ])
+    await cleanup?.()
+  })
+
+  it('uses a setup-time connection snapshot when hydrating a configured provider (#70)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-reload-connection-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44472'
+    const cacheKey = buildCacheKey('litellm-team-b', baseURL, {}, {}, {}, 'saved-connection-key')
+    writeModelCache(cacheKey, {
+      'vertex/gemini-3-pro': { name: 'Gemini 3 Pro' },
+    })
+    globalThis.fetch = vi.fn(async () => new Response('not found', { status: 503 }))
+
+    const configuredProvider = {
+      id: 'litellm-team-b',
+      name: 'Team B',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active: vi.fn(async (integrationID: string) =>
+            integrationID === 'litellm' ? { key: 'saved-connection-key' } : undefined,
+          ),
+          resolve: vi.fn(async (connection: { key: string }) => ({
+            type: 'key',
+            key: connection.key,
+          })),
+        },
+      },
+      event: {
+        subscribe: () => (async function* () {})(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+
+    registered = true
+    providerTransform!(editor)
+    expect([...currentModels.keys()]).toEqual(['vertex/gemini-3-pro'])
+    expect(reload).not.toHaveBeenCalled()
+    await cleanup?.()
+  })
+
   it('replaces an env/option fallback when the configured provider appears later', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-fallback-replace-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
