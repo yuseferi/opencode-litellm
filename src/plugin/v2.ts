@@ -626,6 +626,12 @@ async function makeProviderSource(
       ? rawSettingsApiKey
       : undefined
   const settingsApiKey = configuredApiKey ?? readString(pluginOptions.apiKey)
+  if (provisionalApiKey !== undefined && rawSettingsApiKey === provisionalApiKey) {
+    // Do not carry the provisional runtime key into the source-owned settings;
+    // a later credential switch reads that copy as explicit configuration.
+    if (settingsApiKey !== undefined) settings.apiKey = settingsApiKey
+    else delete settings.apiKey
+  }
   const envApiKey = process.env.LITELLM_API_KEY ?? process.env.LITELLM_MASTER_KEY
   // The key OpenCode stored for this provider in the box auth store — the
   // `/connect` journey on boxes that still keep `auth.json`. OpenCode 2.3 keeps
@@ -1070,7 +1076,7 @@ async function refreshConnectionCredential(
     ) {
       connectionKey = undefined
     }
-    const settingsApiKey = readString(source.settings.apiKey)
+    const settingsApiKey = source.explicitApiKey
     let nextKey: string | undefined
     let nextUsesConnection: boolean
     let nextSignIn: boolean
@@ -1514,6 +1520,19 @@ const definition = Plugin.define({
             // synchronous cache hydration; later hydrations fall back to
             // explicit/stored/env credentials until reconciliation re-reads.
             connectedConfigs.clear()
+            // A cache-only source is still provisional. Rebuild it from the
+            // freshly switched credential now instead of refreshing it under
+            // the old cache identity or waiting for another event.
+            if (
+              [...sources.values()].some(
+                (source) =>
+                  source.cacheOnly &&
+                  (source.integrationID === undefined ||
+                    source.integrationID === event.data.integrationID),
+              )
+            ) {
+              await reconcileAndReload()
+            }
             // Sources the plugin built from the dialog re-derive everything
             // (key, baseURL, provider id) from the active connection, so a
             // reconnect can legitimately move them to a different gateway.

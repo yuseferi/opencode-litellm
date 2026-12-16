@@ -2080,6 +2080,109 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('rebuilds a hydrated cache-only source on credential.switched (#72)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-switch-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44476'
+    const cacheKey = buildCacheKey('litellm', baseURL, {}, {}, {}, 'initial-key')
+    writeModelCache(cacheKey, { 'initial/model': { name: 'Initial Model' } })
+    setEnvApiKey('initial-key')
+
+    const authorizationHeaders: string[] = []
+    let online = false
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      if (!online) return new Response('not found', { status: 503 })
+      authorizationHeaders.push(new Headers(init?.headers).get('Authorization') ?? '')
+      return new Response(
+        JSON.stringify({ data: [{ id: 'switched-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'Team E',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    let releaseSwitch!: () => void
+    const switched = new Promise<void>((resolve) => {
+      releaseSwitch = resolve
+    })
+    let connected = false
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active: vi.fn(async (integrationID: string) =>
+            connected && integrationID === 'litellm'
+              ? { type: 'credential', id: 'cred-new' }
+              : undefined,
+          ),
+          resolve: vi.fn(async () => ({
+            type: 'key',
+            key: 'switched-key',
+            configuration: { baseURL: `${baseURL}/v1` },
+          })),
+        },
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            await switched
+            yield { type: 'credential.switched', data: { integrationID: 'litellm' } }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    registered = true
+    providerTransform!(editor)
+    expect([...currentModels.keys()]).toEqual(['initial/model'])
+
+    connected = true
+    online = true
+    releaseSwitch()
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(authorizationHeaders).toContain('Bearer switched-key'))
+    expect([...currentModels.keys()]).toContain('switched-model')
+    expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    await cleanup?.()
+  })
+
   it('publishes the resolved explicit key when hydrated settings override it with empty (#72)', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-explicit-key-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
