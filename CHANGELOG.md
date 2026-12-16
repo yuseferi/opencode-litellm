@@ -1,3 +1,10 @@
+## [1.13.1](https://github.com/yuseferi/opencode-litellm/compare/v1.13.0...v1.13.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **v2:** hydrate configured providers from cache during instance reload ([#72](https://github.com/yuseferi/opencode-litellm/issues/72)) ([af02e51](https://github.com/yuseferi/opencode-litellm/commit/af02e5110d66ed4873a39f2bf422eb50232fc251))
+
 # [1.13.0](https://github.com/yuseferi/opencode-litellm/compare/v1.12.2...v1.13.0) (2026-12-16)
 
 
