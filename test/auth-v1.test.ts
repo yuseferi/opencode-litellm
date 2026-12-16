@@ -181,7 +181,7 @@ describe('OpenCode 1 LiteLLM sign-in', () => {
       ),
     ).toEqual([
       ['proxy', 'baseURL', 'teamChoice', 'team'],
-      ['proxy', 'baseURL', 'issuer', 'clientId', 'scope', 'customScope', 'ports', 'redirectPorts'],
+      ['proxy', 'baseURL', 'issuer', 'clientId', 'scope', 'customScope', 'ports', 'redirectPorts', 'redirectUri', 'callbackPort', 'callbackHost'],
       [],
     ])
     // OpenCode Desktop cannot submit an empty text prompt: every optional text sits behind a select.
@@ -346,9 +346,15 @@ describe('OpenCode 1 LiteLLM sign-in', () => {
       const callback = new URL(url.searchParams.get('redirect_uri')!)
       callback.searchParams.set('state', url.searchParams.get('state')!)
       callback.searchParams.set('error', 'access_denied')
+      const redirectUri = callback.origin + callback.pathname
+      if (inputs.ports === 'forwarded') {
+        callback.protocol = 'http:'
+        callback.hostname = '127.0.0.1'
+        callback.port = inputs.callbackPort
+      }
       await originalFetch(callback)
       if (result.method === 'auto') await result.callback().catch(() => {})
-      return { scope: url.searchParams.get('scope'), port: new URL(callback).port }
+      return { scope: url.searchParams.get('scope'), port: callback.port, redirectUri }
     }
 
     await expect(signIn({ scope: 'openid offline_access', ports: 'any' })).resolves.toMatchObject({
@@ -365,7 +371,13 @@ describe('OpenCode 1 LiteLLM sign-in', () => {
         ports: 'specific',
         redirectPorts: `${busy.port}, ${free.port}`,
       })
-      expect(custom).toEqual({ scope: 'openid profile', port: free.port })
+      expect(custom).toMatchObject({ scope: 'openid profile', port: free.port })
+      const forwarded = await signIn({
+        ports: 'forwarded',
+        redirectUri: 'https://callback.example.com/oauth/finish',
+        callbackPort: free.port,
+      })
+      expect(forwarded.redirectUri).toBe('https://callback.example.com/oauth/finish')
       // Ports typed earlier do not count once the user picks any free port.
       const any = await signIn({ scope: 'openid', ports: 'any', redirectPorts: busy.port })
       expect(any.port).not.toBe(busy.port)
