@@ -1,3 +1,10 @@
+# [1.13.0](https://github.com/yuseferi/opencode-litellm/compare/v1.12.2...v1.13.0) (2026-12-16)
+
+
+### Features
+
+* support forwarded HTTPS callbacks for direct OIDC ([#69](https://github.com/yuseferi/opencode-litellm/issues/69)) ([13a6492](https://github.com/yuseferi/opencode-litellm/commit/13a6492d9336f5db77da652c749a0374750721ba))
+
 ## [1.12.2](https://github.com/yuseferi/opencode-litellm/compare/v1.12.1...v1.12.2) (2026-12-03)
 
 
