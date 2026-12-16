@@ -498,8 +498,15 @@ function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   // Connection-managed credentials are resolved only for discovery. They
   // must not be materialized into provider settings: OpenCode owns
   // credential injection for integrated providers. Explicit credentials
-  // (provider settings, plugin options, env) still flow through.
-  if (source.apiKey && !source.usesConnectionCredential) settings.apiKey = source.apiKey
+  // (provider settings, plugin options, env) still flow through. A cache-only
+  // hydration source only carries a key it actually read from explicit
+  // settings; keys derived from the environment/auth store must not be
+  // written back and mistaken for explicit config by the next reconcile.
+  if (source.cacheOnly) {
+    if (typeof source.settings.apiKey !== 'string') delete settings.apiKey
+  } else if (source.apiKey && !source.usesConnectionCredential) {
+    settings.apiKey = source.apiKey
+  }
   return settings
 }
 
@@ -786,11 +793,14 @@ function makeCachedProviderSource(
     connectedIntegrationID = candidateID
     break
   }
+  const envBaseURL = process.env.LITELLM_BASE_URL?.trim()
   const baseURL = configuredBaseURL
     ? normalizeBaseURL(configuredBaseURL)
     : connected?.baseURL
       ? normalizeBaseURL(connected.baseURL)
-      : undefined
+      : envBaseURL
+        ? normalizeBaseURL(envBaseURL)
+        : undefined
   if (!baseURL) return null
 
   const connectedApiKey = connected?.apiKey
@@ -864,6 +874,38 @@ function makeCachedProviderSource(
     publishedModels: new Map<string, Model.Info>(),
     supersededModels: undefined,
   }
+}
+
+/**
+ * Capture active connections before the provider transform can run. During
+ * setup the host has not registered configured providers yet, so the source
+ * construction path only sees the plugin's own integration. Prefetch the
+ * integrations the host exposes (including provider-specific LiteLLM
+ * integrations such as `litellm-team-a`) so synchronous hydration can
+ * reproduce the exact credential-keyed cache identity.
+ */
+async function captureConnectedConfigs(
+  context: Context,
+  connectedConfigs: Map<string, ConnectedLiteLLM | undefined>,
+): Promise<void> {
+  const integrationIDs = new Set<string>()
+  try {
+    if (typeof context.integration?.list === 'function') {
+      const listed = await context.integration.list()
+      for (const integration of listed?.data ?? []) {
+        const id = readString((integration as { id?: unknown }).id)
+        if (id && isLiteLLMProvider(id, {})) integrationIDs.add(id)
+      }
+    }
+  } catch {
+    // Integration listing is host-dependent and best-effort.
+  }
+  await Promise.all(
+    [...integrationIDs].map(async (integrationID) => {
+      if (connectedConfigs.has(integrationID)) return
+      connectedConfigs.set(integrationID, await readConnectedConfig(context, integrationID))
+    }),
+  )
 }
 
 function logInfo(message: string): void {
@@ -1242,6 +1284,10 @@ const definition = Plugin.define({
         '[opencode-litellm] No LiteLLM proxy found. Configure providers.litellm.settings.baseURL or start LiteLLM on port 4000/8000/8080.',
       )
     }
+    // The transform runs synchronously when the host registers configured
+    // providers. Resolve any provider-specific connections now so hydration
+    // can compute their credential-scoped cache key.
+    await captureConnectedConfigs(context, connectedConfigs)
 
     const providerRegistration = await context.provider.transform((editor) => {
       // Sources replaced under a different id leave their registry entries

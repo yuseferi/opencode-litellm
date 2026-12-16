@@ -1895,6 +1895,190 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('captures provider-specific connections before hydrating a late provider (#70)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-own-integration-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44473'
+    const cacheKey = buildCacheKey(
+      'litellm-team-b',
+      baseURL,
+      {},
+      {},
+      {},
+      'provider-specific-key',
+    )
+    writeModelCache(cacheKey, { 'private/model': { name: 'Private Model' } })
+    globalThis.fetch = vi.fn(async () => new Response('not found', { status: 503 }))
+
+    const configuredProvider = {
+      id: 'litellm-team-b',
+      name: 'Team B',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      integration: {
+        // The host exposes the provider-specific integration, whose connection
+        // is saved under the provider's own id rather than `litellm`.
+        list: vi.fn(async () => ({ data: [{ id: 'litellm-team-b', name: 'Team B' }] })),
+        connection: {
+          active: vi.fn(async (integrationID: string) =>
+            integrationID === 'litellm-team-b'
+              ? { type: 'credential', id: 'cred-team-b' }
+              : undefined,
+          ),
+          resolve: vi.fn(async () => ({ type: 'key', key: 'provider-specific-key' })),
+        },
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    registered = true
+    providerTransform!(editor)
+
+    expect([...currentModels.keys()]).toEqual(['private/model'])
+    expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    await cleanup?.()
+  })
+
+  it('hydrates with env base URL/key without persisting the provisional key (#70)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-env-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44474'
+    process.env.LITELLM_BASE_URL = `${baseURL}/v1`
+    setEnvApiKey('env-key')
+    const cacheKey = buildCacheKey('litellm-team-c', baseURL, {}, {}, {}, 'env-key')
+    writeModelCache(cacheKey, { 'cached/from-env': { name: 'Cached Env Model' } })
+
+    const authorizationHeaders: string[] = []
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      authorizationHeaders.push(new Headers(init?.headers).get('Authorization') ?? '')
+      return new Response(
+        JSON.stringify({ data: [{ id: 'saved-connection-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+
+    const configuredProvider = {
+      id: 'litellm-team-c',
+      name: 'Team C',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: {},
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    let releaseUpdated!: () => void
+    const updated = new Promise<void>((resolve) => {
+      releaseUpdated = resolve
+    })
+    let connected = false
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active: vi.fn(async (integrationID: string) =>
+            connected && integrationID === 'litellm'
+              ? { type: 'credential', id: 'cred-saved' }
+              : undefined,
+          ),
+          resolve: vi.fn(async () => ({
+            type: 'key',
+            key: 'saved-key',
+            configuration: { baseURL: `${baseURL}/v1` },
+          })),
+        },
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            await updated
+            yield { type: 'provider.updated' }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    registered = true
+    providerTransform!(editor)
+    expect([...currentModels.keys()]).toEqual(['cached/from-env'])
+    // The env key stays in runtime state only; it is not written into config.
+    expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+
+    connected = true
+    releaseUpdated()
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    await vi.waitFor(() =>
+      expect(authorizationHeaders).toContain('Bearer saved-key'),
+    )
+    expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    await cleanup?.()
+  })
+
   it('replaces an env/option fallback when the configured provider appears later', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-fallback-replace-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
