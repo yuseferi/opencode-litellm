@@ -2066,8 +2066,9 @@ describe('OpenCode 2 plugin entrypoint', () => {
     registered = true
     providerTransform!(editor)
     expect([...currentModels.keys()]).toEqual(['cached/from-env'])
-    // The env key stays in runtime state only; it is not written into config.
-    expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    // The env key rides along for in-flight requests during the reload gap,
+    // but reconciliation still treats it as provisional rather than config.
+    expect(configuredProvider.settings).toMatchObject({ apiKey: 'env-key' })
 
     connected = true
     releaseUpdated()
@@ -2076,6 +2077,65 @@ describe('OpenCode 2 plugin entrypoint', () => {
       expect(authorizationHeaders).toContain('Bearer saved-key'),
     )
     expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    await cleanup?.()
+  })
+
+  it('publishes the resolved explicit key when hydrated settings override it with empty (#72)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-explicit-key-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44475'
+    const cacheKey = buildCacheKey('litellm-team-d', baseURL, {}, {}, {}, 'plugin-key')
+    writeModelCache(cacheKey, { 'explicit/model': { name: 'Explicit Model' } })
+    globalThis.fetch = vi.fn(async () => new Response('not found', { status: 503 }))
+
+    const configuredProvider = {
+      id: 'litellm-team-d',
+      name: 'Team D',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey: '' },
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: { apiKey: 'plugin-key' },
+      provider: {
+        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    registered = true
+    providerTransform!(editor)
+    expect([...currentModels.keys()]).toEqual(['explicit/model'])
+    expect(configuredProvider.settings).toMatchObject({ apiKey: 'plugin-key' })
     await cleanup?.()
   })
 
