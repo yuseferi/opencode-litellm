@@ -172,7 +172,9 @@ describe('OpenCode 1 config hook', () => {
   it('reads reasoning efforts from a separate management host', async () => {
     useIsolatedState()
     const fetchMock = mockSplitProxy({ modelsOk: true })
-    const provider = await runSplitHost()
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    const provider = await runSplitHost({ requestTimeoutMs: 45000 })
+    expect(timeout).toHaveBeenCalledWith(45000)
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://management.llm.example.com/v1/model/info',
@@ -186,6 +188,7 @@ describe('OpenCode 1 config hook', () => {
     // Discovery-only settings are the plugin's own: they must not reach the
     // runtime package as provider options.
     expect(provider.options).not.toHaveProperty('managementBaseURL')
+    expect(provider.options).not.toHaveProperty('requestTimeoutMs')
   })
 
   it('builds the model list from model info when the models endpoint fails', async () => {
