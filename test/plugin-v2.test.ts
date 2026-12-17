@@ -1000,6 +1000,78 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('keeps discovery-only settings out of a configured provider’s published settings', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-discovery-keys-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44447'
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/v1/model/info')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                model_name: 'gpt-5',
+                model_info: { key: 'gpt-5', mode: 'chat' },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }] }), {
+        status: 200,
+      })
+    })
+    const configuredProvider = {
+      id: 'litellm-team-a',
+      name: 'Team A',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: {
+        baseURL: `${baseURL}/v1`,
+        apiKey: 'example-api-key',
+        managementBaseURL: baseURL,
+        modelsEndpoint: '/v1/models',
+        modelInfoEndpoint: '/v1/model/info',
+      },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+    const cleanup = await plugin.setup(context)
+    expect(editor.update).toHaveBeenCalled()
+    // The runtime package sends every non-connection setting as a request
+    // option, so a leaked discovery key reaches the upstream model API.
+    expect(configuredProvider.settings).not.toHaveProperty('managementBaseURL')
+    expect(configuredProvider.settings).not.toHaveProperty('modelsEndpoint')
+    expect(configuredProvider.settings).not.toHaveProperty('modelInfoEndpoint')
+    expect(configuredProvider.settings).toMatchObject({ baseURL: `${baseURL}/v1` })
+    await cleanup?.()
+  })
   it('reads model info from a separate management host', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-management-'))
     process.env.XDG_CACHE_HOME = cacheDirectory

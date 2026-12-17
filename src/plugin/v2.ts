@@ -475,25 +475,25 @@ function mergeProviderModels(
   return { models: [...result.values()], owned: nextOwned, published: nextPublished }
 }
 
+const DISCOVERY_ONLY_SETTINGS = ['managementBaseURL', 'modelsEndpoint', 'modelInfoEndpoint']
+const PLUGIN_ONLY_SETTINGS = [
+  'litellm',
+  'litellmCompatible',
+  'litellm-compatible',
+  'litellm_compatible',
+  'customHeaders',
+  'includeModels',
+  'excludeModels',
+  'modelCapabilities',
+  'modelCompatibility',
+  'formatModelNames',
+  'modelNameTemplate',
+  ...DISCOVERY_ONLY_SETTINGS,
+  'providerID',
+]
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
-  for (const key of [
-    'litellm',
-    'litellmCompatible',
-    'litellm-compatible',
-    'litellm_compatible',
-    'customHeaders',
-    'includeModels',
-    'excludeModels',
-    'modelCapabilities',
-    'modelCompatibility',
-    'formatModelNames',
-    'modelNameTemplate',
-    'managementBaseURL',
-    'modelsEndpoint',
-    'modelInfoEndpoint',
-    'providerID',
-  ]) {
+  for (const key of PLUGIN_ONLY_SETTINGS) {
     delete settings[key]
   }
   settings.baseURL = `${source.baseURL}/v1`
@@ -1382,6 +1382,11 @@ const definition = Plugin.define({
               ...(provider.settings ?? {}),
               ...runtimeSettings(source),
             }
+            // The host's own settings are kept so later reconciles can
+            // re-derive naming, but discovery-only keys must not survive the
+            // merge: the runtime package sends unknown settings as request
+            // options, and the upstream model API rejects them.
+            for (const key of DISCOVERY_ONLY_SETTINGS) delete settings[key]
             // Integration-managed credentials never belong in settings,
             // even if a stale apiKey was materialized there previously.
             if (source.usesConnectionCredential) delete settings.apiKey
