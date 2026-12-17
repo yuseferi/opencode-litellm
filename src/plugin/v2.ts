@@ -25,6 +25,7 @@ import {
   buildCacheKey,
   readModelCacheEntry,
   readModelCacheSavedAt,
+  shouldReplaceModelCache,
   writeModelCache,
 } from '../utils/model-cache'
 import {
@@ -707,7 +708,7 @@ async function makeProviderSource(
       entries = discovered.models
       responsesIds = discovered.responsesIds
       hints = discovered.hints
-      writeModelCache(cacheKey, entries, responsesIds, hints, discovered.displayNames)
+      writeModelCache(cacheKey, entries, responsesIds, hints, discovered.displayNames, discovered.partial)
     } else {
       entries = null
       responsesIds = []
@@ -1003,6 +1004,12 @@ async function refreshProviderSource(
       ) {
         return
       }
+      if (!shouldReplaceModelCache(source.cacheKey, discovered.partial)) {
+        logInfo(
+          `[opencode-litellm] Kept the cached model list for provider "${source.id}": the refresh had no model info, so it lacks reasoning efforts and costs.`,
+        )
+        return
+      }
 
       const models = toProviderModels(source.id, discovered.models, {
         providerPackage: source.package,
@@ -1017,6 +1024,7 @@ async function refreshProviderSource(
           discovered.responsesIds,
           discovered.hints,
           discovered.displayNames,
+          discovered.partial,
         )
         source.refreshRequired = false
         return
@@ -1037,6 +1045,7 @@ async function refreshProviderSource(
         discovered.responsesIds,
         discovered.hints,
         discovered.displayNames,
+        discovered.partial,
       )
       source.refreshRequired = false
       logInfo(

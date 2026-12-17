@@ -36,6 +36,7 @@ import type { ModelHints } from '../utils/model-cache'
 import {
   buildCacheKey,
   readModelCacheEntry,
+  shouldReplaceModelCache,
   writeModelCache,
   readModelCacheSavedAt,
 } from '../utils/model-cache'
@@ -443,6 +444,12 @@ export interface DiscoveredModels {
   responsesIds: string[]
   hints: Record<string, ModelHints>
   displayNames: Record<string, string>
+  /**
+   * `/v1/model/info` was unavailable, so entries lack reasoning efforts,
+   * costs and capability flags. Such a result must not replace a complete
+   * cache.
+   */
+  partial: boolean
 }
 
 /**
@@ -617,7 +624,7 @@ export async function discoverModels(
       ')',
   )
 
-  return { models: built, responsesIds, hints, displayNames }
+  return { models: built, responsesIds, hints, displayNames, partial: infoByName === null }
 }
 
 /**
@@ -892,12 +899,20 @@ async function backgroundRefresh(cacheKey: string): Promise<void> {
       DISCOVERY_TIMEOUT_MS,
     )
     if (discovered && Object.keys(discovered.models).length > 0) {
+      if (!shouldReplaceModelCache(cacheKey, discovered.partial)) {
+        log(
+          'warn',
+          `[opencode-litellm] Kept the cached model list for ${ctx.baseURL}: the refresh had no model info, so it lacks reasoning efforts and costs.`,
+        )
+        return
+      }
       writeModelCache(
         cacheKey,
         discovered.models,
         discovered.responsesIds,
         discovered.hints,
         discovered.displayNames,
+        discovered.partial,
       )
       log(
         'info',
@@ -1255,6 +1270,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
             discovered.responsesIds,
             discovered.hints,
             discovered.displayNames,
+            discovered.partial,
           )
         }
       }

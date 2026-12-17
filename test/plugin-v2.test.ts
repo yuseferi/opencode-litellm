@@ -1595,6 +1595,86 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await second?.()
   })
 
+  it('keeps a complete cache when a background refresh has no model info', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-partial-refresh-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44446'
+    const cacheKey = buildCacheKey('litellm', baseURL, {}, {})
+    let infoAvailable = true
+    let infoCalls = 0
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/v1/model/info')) {
+        infoCalls++
+        if (!infoAvailable) return new Response('timeout', { status: 504 })
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                model_name: 'claude',
+                model_info: {
+                  key: 'claude',
+                  mode: 'chat',
+                  input_cost_per_token: 0.000003,
+                  output_cost_per_token: 0.000015,
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'claude', object: 'model' }] }), { status: 200 })
+    })
+    const editor = {
+      list: () => [],
+      get: () => undefined,
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const reload = vi.fn(async () => {})
+    const makeContext = (events: Array<{ type: string }>) =>
+      ({
+        app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+        options: { baseURL: `${baseURL}/v1` },
+        provider: {
+          list: vi.fn(async () => ({ data: [] })),
+          transform: vi.fn(async (transform: (editor: unknown) => void) => {
+            transform(editor)
+            return { dispose: vi.fn(async () => {}) }
+          }),
+          reload,
+        },
+        event: {
+          subscribe: () =>
+            (async function* () {
+              yield* events
+            })(),
+        },
+      }) as unknown as Context
+
+    const started = Date.now()
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(started - 10 * 60 * 1000)
+    const first = await plugin.setup(makeContext([]))
+    dateNow.mockRestore()
+    await first?.()
+    const savedAt = readModelCacheSavedAt(cacheKey)
+    expect(readModelCacheEntry(cacheKey)?.models.claude).toMatchObject({ cost: { input: 3, output: 15 } })
+
+    infoAvailable = false
+    const callsBefore = infoCalls
+    const second = await plugin.setup(makeContext([{ type: 'session.created' }]))
+    await vi.waitFor(() => expect(infoCalls).toBeGreaterThan(callsBefore))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(reload).not.toHaveBeenCalled()
+    expect(readModelCacheSavedAt(cacheKey)).toBe(savedAt)
+    expect(readModelCacheEntry(cacheKey)?.models.claude).toMatchObject({ cost: { input: 3, output: 15 } })
+    expect(readModelCacheEntry(cacheKey)?.partial).toBe(false)
+    await second?.()
+  })
+
   it('registers providers that only appear after setup (provider.updated)', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-late-provider-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory

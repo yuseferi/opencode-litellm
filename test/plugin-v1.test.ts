@@ -653,6 +653,53 @@ describe('OpenCode 1 config hook', () => {
     })
   })
 
+  it('keeps a complete cache when a background refresh has no model info', async () => {
+    useIsolatedState()
+    const baseURL = 'http://127.0.0.1:45569/v1'
+    mockProxy([{ id: 'deepseek-v4.1-flash', displayName: 'Complete Name' }])
+    const input = { client: { app: { log: vi.fn(async () => {}) } } }
+    const plugin = await LiteLLMPlugin(input as never)
+    const config: OpenCodeConfig = {
+      provider: {
+        litellm: {
+          npm: '@ai-sdk/openai-compatible',
+          name: 'LiteLLM (proxy)',
+          options: { baseURL, apiKey: 'example-key' },
+          models: {},
+        },
+      },
+    }
+    const started = Date.now()
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(started - 10 * 60 * 1000)
+    await plugin.config!(config as never)
+    dateNow.mockRestore()
+
+    const cacheKey = buildCacheKey('litellm', 'http://127.0.0.1:45569', {}, {}, {}, 'example-key')
+    const savedAt = readModelCacheSavedAt(cacheKey)
+    expect(readModelCacheEntry(cacheKey)?.partial).toBe(false)
+
+    let infoCalls = 0
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/v1/model/info')) {
+        infoCalls++
+        return new Response('timeout', { status: 504 })
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'deepseek-v4.1-flash', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+    await plugin.event!({ event: { type: 'session.created' } } as never)
+    await vi.waitFor(() => expect(infoCalls).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(readModelCacheSavedAt(cacheKey)).toBe(savedAt)
+    expect(readModelCacheEntry(cacheKey)?.models['deepseek-v4.1-flash']).toMatchObject({
+      name: 'Complete Name',
+    })
+  })
+
   it('routes Responses models to a sibling provider, leaving chat models alone', async () => {
     useIsolatedState()
     const baseURL = 'http://127.0.0.1:45551/v1'
