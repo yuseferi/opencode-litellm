@@ -1111,6 +1111,18 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(event.request.url).toBe(`${baseURL}/v1/chat/completions`)
     expect(event.request.headers.get('authorization')).toBe('Bearer example-api-key')
 
+    // Media types are case-insensitive.
+    const mixedCaseEvent: RequestEvent = {
+      model: { providerID: 'litellm-team-a' },
+      request: new Request(`${baseURL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'Application/JSON' },
+        body: JSON.stringify({ model: 'gpt-5', managementBaseURL: baseURL }),
+      }),
+    }
+    await hooks[0].callback(mixedCaseEvent)
+    expect(await mixedCaseEvent.request.json()).toEqual({ model: 'gpt-5' })
+
     // A clean body is passed through untouched.
     const clean = new Request(`${baseURL}/v1/chat/completions`, {
       method: 'POST',

@@ -499,7 +499,7 @@ const PLUGIN_ONLY_SETTINGS = [
  * request itself.
  */
 async function withoutPluginOnlySettings(request: Request): Promise<Request> {
-  if (!request.body || !request.headers.get('content-type')?.includes('json')) return request
+  if (!request.body || !request.headers.get('content-type')?.toLowerCase().includes('json')) return request
   let body: unknown
   try {
     body = JSON.parse(await request.clone().text())
