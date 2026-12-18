@@ -64,6 +64,11 @@ interface ModelCacheFile {
    * placeholders and needs the pre-template display name to do so.
    */
   displayNames?: Record<string, string>
+  /**
+   * Set when the entries were built without `/v1/model/info`, so they lack
+   * reasoning efforts, costs and capability flags. Absent means complete.
+   */
+  partial?: boolean
 }
 
 /**
@@ -258,6 +263,7 @@ export function readModelCacheEntry(
   responsesIds: string[]
   hints: Record<string, ModelHints>
   displayNames: Record<string, string>
+  partial: boolean
 } | null {
   const parsed = readCacheFile(cacheKey)
   if (!parsed) return null
@@ -272,7 +278,21 @@ export function readModelCacheEntry(
     responsesIds: normalizeResponsesIds(parsed.responsesIds),
     hints: normalizeHints(parsed.hints),
     displayNames: normalizeDisplayNames(parsed.displayNames),
+    partial: parsed.partial === true,
   }
+}
+
+/**
+ * Whether a discovery result may overwrite the cache for a key. A partial
+ * result (built without `/v1/model/info`) never replaces a complete cache,
+ * so one slow or failed info call cannot strip efforts, costs and
+ * capabilities from a good model list. It still fills a missing, expired or
+ * partial cache.
+ */
+export function shouldReplaceModelCache(cacheKey: string, partial: boolean): boolean {
+  if (!partial) return true
+  const existing = readModelCacheEntry(cacheKey)
+  return !existing || Object.keys(existing.models).length === 0 || existing.partial
 }
 
 /**
@@ -307,6 +327,7 @@ export function writeModelCache(
   responsesIds: readonly string[] = [],
   hints: Record<string, ModelHints> = {},
   displayNames: Record<string, string> = {},
+  partial = false,
 ): void {
   try {
     mkdirSync(cacheDir(), { recursive: true })
@@ -317,6 +338,7 @@ export function writeModelCache(
       responsesIds: [...responsesIds],
       hints,
       displayNames,
+      ...(partial ? { partial: true } : {}),
     }
     // Write to a temp file and rename so concurrent OpenCode processes
     // never observe a partially-written JSON file (rename is atomic on
