@@ -1967,6 +1967,99 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('keeps custom discovery endpoints when a hydrated provider is reconciled', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-endpoints-reconcile-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44474'
+    const endpoints = {
+      managementBaseURL: 'http://127.0.0.1:44475',
+      modelsEndpoint: '/custom/models',
+      modelInfoEndpoint: '/custom/model/info',
+    }
+    const cacheKey = buildCacheKey('litellm-team-c', baseURL, {}, {}, {}, 'example-api-key', endpoints)
+    writeModelCache(cacheKey, { 'gpt-5': { name: 'GPT 5' } })
+    const requested: string[] = []
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      requested.push(url)
+      if (url.endsWith('/custom/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      if (url.endsWith('/custom/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }] }), {
+          status: 200,
+        })
+      }
+      return new Response('not found', { status: 404 })
+    })
+    const configuredProvider = {
+      id: 'litellm-team-c',
+      name: 'Team C',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key', ...endpoints },
+      headers: {},
+    }
+    let registered = false
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => (registered ? [record()] : []),
+      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
+      add: vi.fn(),
+      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
+        update(configuredProvider),
+      ),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    let releaseProviderUpdated!: () => void
+    const providerUpdated = new Promise<void>((resolve) => {
+      releaseProviderUpdated = resolve
+    })
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            await providerUpdated
+            yield { type: 'provider.updated' }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    requested.length = 0
+    registered = true
+    providerTransform!(editor)
+    expect(configuredProvider.settings).not.toHaveProperty('modelsEndpoint')
+
+    // The host now reports the stripped settings; reconcile must still
+    // discover through the configured endpoints.
+    releaseProviderUpdated()
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(requested.filter((url) => /\/v1\/models?(\/|$)/.test(url))).toEqual([])
+    await cleanup?.()
+  })
+
   it('captures provider-specific connections before hydrating a late provider (#70)', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-hydrate-own-integration-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory

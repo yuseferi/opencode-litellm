@@ -1188,9 +1188,14 @@ async function reconcileProviderSources(
     // Skip sources that are both configured (not a fallback) and already
     // published; a pending configured source must be returned so it is retried.
     if (existing && !existing.fromFallback && !existing.pendingPublication) continue
+    // The published settings no longer carry the discovery-only keys, so a
+    // host that reports them back stripped would reset discovery to the
+    // default endpoints. Settings the host still reports take precedence.
     const source = await makeProviderSource(
       context,
-      provider,
+      existing
+        ? { ...provider, settings: { ...existing.endpoints, ...asRecord(provider.settings) } }
+        : provider,
       pluginOptions,
       connectedConfigs,
       provisionalApiKeys,
