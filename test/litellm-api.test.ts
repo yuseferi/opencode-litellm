@@ -9,6 +9,7 @@ import {
   modelsFromInfoEntries,
   normalizeBaseURL,
   readDiscoveryEndpoints,
+  readRequestTimeoutMs,
 } from '../src/utils/litellm-api'
 
 // The alias map is what these tests assert on; read it the same way discovery
@@ -342,6 +343,42 @@ describe('getRequestTimeoutMs', () => {
       process.env[TIMEOUT_ENV] = invalid
       expect(getRequestTimeoutMs()).toBe(15000)
     }
+  })
+})
+
+describe('readRequestTimeoutMs', () => {
+  it('prefers the setting over the env var and the default', () => {
+    process.env[TIMEOUT_ENV] = '30000'
+    expect(readRequestTimeoutMs({ requestTimeoutMs: 60000 })).toBe(60000)
+  })
+
+  it('falls back to the env var, then the default', () => {
+    expect(readRequestTimeoutMs({})).toBe(15000)
+    process.env[TIMEOUT_ENV] = '30000'
+    expect(readRequestTimeoutMs({})).toBe(30000)
+  })
+
+  it('ignores settings that are not positive integers', () => {
+    process.env[TIMEOUT_ENV] = '30000'
+    for (const invalid of ['60000', 0, -5, 12.5, null, undefined]) {
+      expect(readRequestTimeoutMs({ requestTimeoutMs: invalid })).toBe(30000)
+    }
+  })
+})
+
+describe('discovery timeout argument', () => {
+  it('applies the explicit timeout to both discovery fetches', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })),
+    )
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    await discoverLiteLLMModels('https://llm.example.com', 'key', undefined, {}, 45000)
+    await fetchLiteLLMModelInfoEntries('https://llm.example.com', 'key', undefined, {}, false, 45000)
+    expect(timeout).toHaveBeenCalledTimes(2)
+    expect(timeout).toHaveBeenNthCalledWith(1, 45000)
+    expect(timeout).toHaveBeenNthCalledWith(2, 45000)
+    timeout.mockRestore()
   })
 })
 

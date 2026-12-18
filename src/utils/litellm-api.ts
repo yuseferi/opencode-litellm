@@ -35,6 +35,17 @@ export function getRequestTimeoutMs(): number {
 }
 
 /**
+ * Discovery timeout for one provider: `requestTimeoutMs` from its
+ * options/settings, else `LITELLM_REQUEST_TIMEOUT_MS`, else the default.
+ * A setting that is not a positive integer is ignored.
+ */
+export function readRequestTimeoutMs(options: Record<string, unknown>): number {
+  const raw = options.requestTimeoutMs
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return raw
+  return getRequestTimeoutMs()
+}
+
+/**
  * Normalise a base URL so the rest of the plugin can rely on a
  * predictable shape (no trailing slash, no `/v1` suffix).
  */
@@ -169,12 +180,13 @@ export async function discoverLiteLLMModels(
   apiKey?: string,
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
+  timeoutMs: number = getRequestTimeoutMs(),
 ): Promise<LiteLLMModel[]> {
   const url = buildAPIURL(baseURL, endpoints.modelsEndpoint)
   const response = await fetch(url, {
     method: 'GET',
     headers: buildHeaders(apiKey, customHeaders),
-    signal: AbortSignal.timeout(getRequestTimeoutMs()),
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
   if (!response.ok) {
@@ -225,6 +237,7 @@ export async function fetchLiteLLMModelInfoEntries(
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
   signInCredential = false,
+  timeoutMs: number = getRequestTimeoutMs(),
 ): Promise<LiteLLMModelInfoEntry[]> {
   const url = resolveModelInfoURL(baseURL, endpoints)
   const response = await fetch(url, {
@@ -233,7 +246,7 @@ export async function fetchLiteLLMModelInfoEntries(
       credentialForTarget(url, baseURL, apiKey, signInCredential),
       customHeaders,
     ),
-    signal: AbortSignal.timeout(getRequestTimeoutMs()),
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
   if (!response.ok) {

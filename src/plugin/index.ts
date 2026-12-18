@@ -5,10 +5,10 @@ import {
   checkLiteLLMHealth,
   discoverLiteLLMModels,
   fetchLiteLLMModelInfoEntries,
-  getRequestTimeoutMs,
   modelsFromInfoEntries,
   normalizeBaseURL,
   readDiscoveryEndpoints,
+  readRequestTimeoutMs,
   resolveModelInfoURL,
   sameOriginURL,
   type DiscoveryEndpoints,
@@ -55,9 +55,11 @@ const RESPONSES_NPM = '@ai-sdk/openai'
 // `@ai-sdk/openai` throws without an API key, even when the sign-in's `fetch` sends the real token.
 const SIGN_IN_PLACEHOLDER = 'litellm-sign-in'
 // Covers the 3 s health check plus the parallel models/model-info fetch
-// phase, with headroom. Scales with LITELLM_REQUEST_TIMEOUT_MS so slow
-// proxies aren't cut off by the overall cap either (issue #20).
-export const DISCOVERY_TIMEOUT_MS = Math.max(20000, getRequestTimeoutMs() + 5000)
+// phase, with headroom. Scales with the request timeout so slow proxies
+// aren't cut off by the overall cap either (issue #20).
+export function discoveryTimeoutMs(requestTimeoutMs: number): number {
+  return Math.max(20000, requestTimeoutMs + 5000)
+}
 // Don't revalidate a baseURL's cache more often than this, so a burst
 // of `session.created` events can't generate repeated discovery traffic.
 const REFRESH_MIN_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes
@@ -128,6 +130,7 @@ interface RefreshContext {
   providerName: string
   providerId: string
   endpoints: DiscoveryEndpoints
+  requestTimeoutMs: number
 }
 const refreshContexts = new Map<string, RefreshContext>()
 
@@ -469,6 +472,7 @@ export async function discoverModels(
   naming: ModelNaming = {},
   endpoints: DiscoveryEndpoints = {},
   signInCredential = false,
+  requestTimeoutMs?: number,
 ): Promise<DiscoveredModels | null> {
   if (!(await checkLiteLLMHealth(baseURL, apiKey, customHeaders, endpoints, signInCredential))) {
     log(
@@ -492,8 +496,15 @@ export async function discoverModels(
     )
   }
   const [modelsResult, infoResult] = await Promise.allSettled([
-    discoverLiteLLMModels(baseURL, apiKey, customHeaders, endpoints),
-    fetchLiteLLMModelInfoEntries(baseURL, apiKey, customHeaders, endpoints, signInCredential),
+    discoverLiteLLMModels(baseURL, apiKey, customHeaders, endpoints, requestTimeoutMs),
+    fetchLiteLLMModelInfoEntries(
+      baseURL,
+      apiKey,
+      customHeaders,
+      endpoints,
+      signInCredential,
+      requestTimeoutMs,
+    ),
   ])
 
   let discovered: LiteLLMModel[]
@@ -888,8 +899,9 @@ async function backgroundRefresh(cacheKey: string): Promise<void> {
         },
         ctx.endpoints,
         ctx.session !== undefined,
+        ctx.requestTimeoutMs,
       ),
-      DISCOVERY_TIMEOUT_MS,
+      discoveryTimeoutMs(ctx.requestTimeoutMs),
     )
     if (discovered && Object.keys(discovered.models).length > 0) {
       writeModelCache(
@@ -1058,6 +1070,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
           typeof provider.name === 'string' && provider.name ? provider.name : providerId
         const naming = { formatModelNames, modelNameTemplate, providerId, providerName }
         const endpoints = readDiscoveryEndpoints(options)
+        const requestTimeoutMs = readRequestTimeoutMs(options)
 
         // Resolve base URL
         let baseURL: string | null = null
@@ -1118,7 +1131,12 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
         // Discovery-only settings are the plugin's own; the runtime package
         // would otherwise receive them as provider options. V2 strips the same
         // keys from the settings it publishes.
-        for (const key of ['managementBaseURL', 'modelsEndpoint', 'modelInfoEndpoint'] as const) {
+        for (const key of [
+          'managementBaseURL',
+          'modelsEndpoint',
+          'modelInfoEndpoint',
+          'requestTimeoutMs',
+        ] as const) {
           delete actualOptions[key]
         }
 
@@ -1160,6 +1178,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
           providerName,
           providerId,
           endpoints,
+          requestTimeoutMs,
         })
 
         // The Responses sibling (if any) holds a disjoint set of ids, so the
@@ -1230,8 +1249,9 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
             { formatModelNames, modelNameTemplate, providerId, providerName },
             endpoints,
             Boolean(sso),
+            requestTimeoutMs,
           ),
-          DISCOVERY_TIMEOUT_MS,
+          discoveryTimeoutMs(requestTimeoutMs),
         )
         if (discovered && Object.keys(discovered.models).length > 0) {
           const added = injectDiscoveredModels(
