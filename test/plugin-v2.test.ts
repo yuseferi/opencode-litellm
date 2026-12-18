@@ -3427,6 +3427,232 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('publishes the new credential complete cache when its refresh gets no model info', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-credential-cache-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44462'
+    const cacheKey = buildCacheKey('litellm', baseURL, {}, {}, {}, 'old-key')
+    writeModelCache(cacheKey, { 'cached-model': { name: 'Cached Model' } })
+    const newCacheKey = buildCacheKey('litellm', baseURL, {}, {}, {}, 'new-key')
+    writeModelCache(newCacheKey, { 'beta-model': { name: 'Beta Model' } })
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/v1/model/info')) {
+        return new Response('timeout', { status: 504 })
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'new-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'Configured LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      integrationID: 'litellm-auth',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => [record()],
+      get: () => record(),
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    const active = vi
+      .fn()
+      .mockResolvedValueOnce({ key: 'old-key' })
+      .mockResolvedValue({ key: 'new-key' })
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active,
+          resolve: vi.fn(async (connection: { key: string }) => ({
+            type: 'key',
+            key: connection.key,
+          })),
+        },
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            yield {
+              type: 'credential.switched',
+              data: { integrationID: 'litellm-auth' },
+            }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    // The partial refresh keeps the new credential's complete cache, and that
+    // cache, not the previous credential's inventory, is what gets published.
+    expect([...currentModels.keys()]).toEqual(['beta-model'])
+    expect(readModelCacheEntry(newCacheKey)?.models).toHaveProperty('beta-model')
+    expect(readModelCacheEntry(newCacheKey)?.partial).toBe(false)
+    await cleanup?.()
+  })
+
+  it('keeps a refresh on its own cache key when the credential switches during its reload', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-credential-race-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44463'
+    const keyA = buildCacheKey('litellm', baseURL, {}, {}, {}, 'key-a')
+    const keyB = buildCacheKey('litellm', baseURL, {}, {}, {}, 'key-b')
+    // Backdated so the session refresh is not throttled.
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 10 * 60 * 1000)
+    writeModelCache(keyA, { 'cached-model': { name: 'Cached Model' } })
+    dateNow.mockRestore()
+
+    const discoveries: string[] = []
+    let gateArmed = false
+    let releaseReload!: () => void
+    const reloadGate = new Promise<void>((resolve) => {
+      releaseReload = resolve
+    })
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const authorization = new Headers(init?.headers).get('Authorization') ?? ''
+      const model = authorization === 'Bearer key-a' ? 'alpha-model' : 'beta-model'
+      const url = String(input)
+      if (url.endsWith('/v1/model/info')) {
+        if (authorization === 'Bearer key-a') gateArmed = true
+        discoveries.push(authorization)
+        return new Response(
+          JSON.stringify({ data: [{ model_name: model, model_info: { key: model, mode: 'chat' } }] }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ data: [{ id: model, object: 'model' }] }), { status: 200 })
+    })
+
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'Configured LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      integrationID: 'litellm-auth',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => [record()],
+      get: () => record(),
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    let reloadBlocked = false
+    const reload = vi.fn(async () => {
+      if (gateArmed && !reloadBlocked) {
+        reloadBlocked = true
+        await reloadGate
+      }
+      providerTransform?.(editor)
+    })
+    let activeKey = 'key-a'
+    let releaseSwitch!: () => void
+    const switchGate = new Promise<void>((resolve) => {
+      releaseSwitch = resolve
+    })
+    let releaseSwitchBack!: () => void
+    const switchBackGate = new Promise<void>((resolve) => {
+      releaseSwitchBack = resolve
+    })
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active: vi.fn(async () => ({ key: activeKey })),
+          resolve: vi.fn(async (connection: { key: string }) => ({
+            type: 'key',
+            key: connection.key,
+          })),
+        },
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            yield { type: 'session.created' }
+            await switchGate
+            yield { type: 'credential.switched', data: { integrationID: 'litellm-auth' } }
+            await switchBackGate
+            yield { type: 'credential.switched', data: { integrationID: 'litellm-auth' } }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    // Refresh A is waiting on its registry reload.
+    await vi.waitFor(() => expect(reloadBlocked).toBe(true))
+
+    activeKey = 'key-b'
+    releaseSwitch()
+    await vi.waitFor(() => expect(readModelCacheEntry(keyB)?.models).toHaveProperty('beta-model'))
+
+    releaseReload()
+    await vi.waitFor(() => expect(readModelCacheEntry(keyA)?.models).toHaveProperty('alpha-model'))
+    // A's result stays under A's key; B's cache is untouched.
+    expect(readModelCacheEntry(keyB)?.models).not.toHaveProperty('alpha-model')
+
+    // Switching back starts a new refresh for A instead of waiting on the
+    // settled one.
+    const discoveriesBefore = discoveries.length
+    activeKey = 'key-a'
+    releaseSwitchBack()
+    await vi.waitFor(() => expect(discoveries.length).toBeGreaterThan(discoveriesBefore))
+    expect(discoveries.at(-1)).toBe('Bearer key-a')
+    await cleanup?.()
+  })
+
   it('removes plugin-discovered models missing from a refresh while keeping curated models', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-remove-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
