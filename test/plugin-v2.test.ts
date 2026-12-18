@@ -1123,6 +1123,29 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await hooks[0].callback(mixedCaseEvent)
     expect(await mixedCaseEvent.request.json()).toEqual({ model: 'gpt-5' })
 
+    // Only the media type counts, not its parameters.
+    const plainText = new Request(`${baseURL}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain; profile="JSON"' },
+      body: JSON.stringify({ managementBaseURL: 'literal text' }),
+    })
+    const plainTextEvent: RequestEvent = { model: { providerID: 'litellm-team-a' }, request: plainText }
+    await hooks[0].callback(plainTextEvent)
+    expect(plainTextEvent.request).toBe(plainText)
+
+    // Bodies come from JSON.stringify, so re-serializing keeps every other value byte-identical.
+    const values = { model: 'gpt-5', seed: 9007199254740993, temperature: 0.1, top_p: 1e-7 }
+    const valuesEvent: RequestEvent = {
+      model: { providerID: 'litellm-team-a' },
+      request: new Request(`${baseURL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...values, managementBaseURL: baseURL }),
+      }),
+    }
+    await hooks[0].callback(valuesEvent)
+    expect(await valuesEvent.request.text()).toBe(JSON.stringify(values))
+
     // A clean body is passed through untouched.
     const clean = new Request(`${baseURL}/v1/chat/completions`, {
       method: 'POST',

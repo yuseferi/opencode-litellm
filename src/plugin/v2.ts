@@ -499,7 +499,10 @@ const PLUGIN_ONLY_SETTINGS = [
  * request itself.
  */
 async function withoutPluginOnlySettings(request: Request): Promise<Request> {
-  if (!request.body || !request.headers.get('content-type')?.toLowerCase().includes('json')) return request
+  const mediaType = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+  if (!request.body || !mediaType || !(mediaType === 'application/json' || mediaType.endsWith('+json'))) {
+    return request
+  }
   let body: unknown
   try {
     body = JSON.parse(await request.clone().text())
