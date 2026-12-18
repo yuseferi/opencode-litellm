@@ -1660,6 +1660,8 @@ const definition = Plugin.define({
             continue
           }
           if (event.type !== 'session.created') continue
+          // Retry hook registrations that failed, even when nothing reloads.
+          requestSanitizer.ensure()
           void (async () => {
             await reconcileAndReload()
             await refreshProviderSources(context, [...sources.values()], inFlight)

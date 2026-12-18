@@ -1160,6 +1160,75 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(disposeHook).toHaveBeenCalledOnce()
   })
 
+  it('retries a failed request hook registration on the next session', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-request-hook-retry-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44448'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'example-api-key'), {
+      'gpt-5': { name: 'GPT-5' },
+    })
+    globalThis.fetch = vi.fn(async () => new Response('unavailable', { status: 503 }))
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key' },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const hook = vi.fn(async (): Promise<{ dispose(): Promise<void> }> => {
+      throw new Error('hooks not ready')
+    })
+    let startSession!: () => void
+    const sessionGate = new Promise<void>((resolve) => {
+      startSession = resolve
+    })
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      session: { hook },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            await sessionGate
+            yield { type: 'session.created' }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    await vi.waitFor(() => expect(hook).toHaveBeenCalled())
+    const failedAttempts = hook.mock.calls.length
+
+    hook.mockImplementation(async () => ({ dispose: vi.fn(async () => {}) }))
+    startSession()
+    await vi.waitFor(() => expect(hook.mock.calls.length).toBeGreaterThan(failedAttempts))
+    expect(hook).toHaveBeenLastCalledWith('http.request', expect.any(Function), {
+      providerID: 'litellm',
+    })
+    await cleanup?.()
+  })
+
   it('reads model info from a separate management host', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-management-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
