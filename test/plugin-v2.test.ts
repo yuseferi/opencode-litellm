@@ -3330,6 +3330,103 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
+  it('checks the new credential cache when a credential switch gets no model info', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-credential-partial-test-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44461'
+    const cacheKey = buildCacheKey('litellm', baseURL, {}, {}, {}, 'old-key')
+    writeModelCache(cacheKey, { 'cached-model': { name: 'Cached Model' } })
+    const newCacheKey = buildCacheKey('litellm', baseURL, {}, {}, {}, 'new-key')
+
+    const authorizationHeaders: string[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      authorizationHeaders.push(new Headers(init?.headers).get('Authorization') ?? '')
+      const url = String(input)
+      if (url.endsWith('/v1/model/info')) {
+        return new Response('timeout', { status: 504 })
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'new-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'Configured LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      integrationID: 'litellm-auth',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    let currentModels = new Map<string, Record<string, unknown>>()
+    const record = () => ({ provider: configuredProvider, models: currentModels })
+    const editor = {
+      list: () => [record()],
+      get: () => record(),
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: {
+        set: vi.fn((_id, models: Array<Record<string, unknown>>) => {
+          currentModels = new Map(models.map((model) => [String(model.id), model]))
+        }),
+        update: vi.fn(),
+        remove: vi.fn(),
+      },
+    }
+    let providerTransform: ((editor: unknown) => void) | undefined
+    const active = vi
+      .fn()
+      .mockResolvedValueOnce({ key: 'old-key' })
+      .mockResolvedValue({ key: 'new-key' })
+    const reload = vi.fn(async () => providerTransform?.(editor))
+    const context = {
+      app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          providerTransform = transform
+          transform(editor)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      integration: {
+        connection: {
+          active,
+          resolve: vi.fn(async (connection: { key: string }) => ({
+            type: 'key',
+            key: connection.key,
+          })),
+        },
+      },
+      event: {
+        subscribe: () =>
+          (async function* () {
+            yield {
+              type: 'credential.switched',
+              data: { integrationID: 'litellm-auth' },
+            }
+          })(),
+      },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(2))
+
+    expect(authorizationHeaders).toContain('Bearer new-key')
+    // The connection-managed credential is used for discovery but must not
+    // be materialized into provider settings — OpenCode injects it itself.
+    expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    expect([...currentModels.keys()]).toContain('new-model')
+    expect(readModelCacheEntry(newCacheKey)?.partial).toBe(true)
+    expect(readModelCacheEntry(cacheKey)?.models).toHaveProperty('cached-model')
+    await cleanup?.()
+  })
+
   it('removes plugin-discovered models missing from a refresh while keeping curated models', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-remove-test-'))
     process.env.XDG_CACHE_HOME = cacheDirectory

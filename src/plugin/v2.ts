@@ -1118,6 +1118,27 @@ async function refreshConnectionCredential(
     source.apiKey = nextKey
     source.usesConnectionCredential = nextUsesConnection
     source.signInCredential = nextSignIn
+    // The cache key carries the credential identity, so a switch must re-key
+    // the source; otherwise the partial-list guard reads the old credential's
+    // cache. A sign-in is keyed by its credential id, as in makeProviderSource.
+    const credentialID =
+      nextUsesConnection && credential?.type === 'oauth' && connection?.type === 'credential'
+        ? connection.id
+        : undefined
+    source.cacheKey = buildCacheKey(
+      source.id,
+      source.baseURL,
+      source.filters,
+      source.capabilities,
+      {
+        formatModelNames: source.formatModelNames,
+        modelNameTemplate: source.modelNameTemplate,
+        providerId: source.id,
+        providerName: source.providerName,
+      },
+      credentialID ?? nextKey,
+      source.endpoints,
+    )
     source.credentialReloadRequired = true
     return true
   } catch (error) {
