@@ -475,7 +475,6 @@ function mergeProviderModels(
   return { models: [...result.values()], owned: nextOwned, published: nextPublished }
 }
 
-const DISCOVERY_ONLY_SETTINGS = ['managementBaseURL', 'modelsEndpoint', 'modelInfoEndpoint']
 const PLUGIN_ONLY_SETTINGS = [
   'litellm',
   'litellmCompatible',
@@ -488,9 +487,34 @@ const PLUGIN_ONLY_SETTINGS = [
   'modelCompatibility',
   'formatModelNames',
   'modelNameTemplate',
-  ...DISCOVERY_ONLY_SETTINGS,
+  'managementBaseURL',
+  'modelsEndpoint',
+  'modelInfoEndpoint',
   'providerID',
 ]
+/**
+ * OpenCode merges a provider's config settings back over the transform's
+ * output, and the runtime package sends every unrecognized setting in the
+ * request body, so plugin-only keys can only be removed from the outgoing
+ * request itself.
+ */
+async function withoutPluginOnlySettings(request: Request): Promise<Request> {
+  if (!request.body || !request.headers.get('content-type')?.includes('json')) return request
+  let body: unknown
+  try {
+    body = JSON.parse(await request.clone().text())
+  } catch {
+    return request
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return request
+  const record = body as Record<string, unknown>
+  const leaked = PLUGIN_ONLY_SETTINGS.filter((key) => Object.hasOwn(record, key))
+  if (leaked.length === 0) return request
+  for (const key of leaked) delete record[key]
+  const headers = new Headers(request.headers)
+  headers.delete('content-length')
+  return new Request(request, { headers, body: JSON.stringify(record) })
+}
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
   for (const key of PLUGIN_ONLY_SETTINGS) {
@@ -1188,14 +1212,9 @@ async function reconcileProviderSources(
     // Skip sources that are both configured (not a fallback) and already
     // published; a pending configured source must be returned so it is retried.
     if (existing && !existing.fromFallback && !existing.pendingPublication) continue
-    // The published settings no longer carry the discovery-only keys, so a
-    // host that reports them back stripped would reset discovery to the
-    // default endpoints. Settings the host still reports take precedence.
     const source = await makeProviderSource(
       context,
-      existing
-        ? { ...provider, settings: { ...existing.endpoints, ...asRecord(provider.settings) } }
-        : provider,
+      provider,
       pluginOptions,
       connectedConfigs,
       provisionalApiKeys,
@@ -1282,6 +1301,54 @@ async function publishConnectedSource(
   }
 }
 
+/**
+ * Strip plugin-only settings from model requests to the providers this plugin
+ * owns. Each hook is scoped to one provider id, so requests to other
+ * providers skip the hook entirely. `ensure()` registers hooks for sources
+ * added since the last call. Hosts without session HTTP hooks are skipped.
+ */
+function createRequestSanitizer(
+  context: Context,
+  sources: ReadonlyMap<string, ProviderSource>,
+): { ensure(): void; dispose(): Promise<void> } {
+  const registrations = new Map<string, Promise<{ dispose(): Promise<void> } | undefined>>()
+  return {
+    ensure() {
+      if (!context.session?.hook) return
+      for (const providerID of sources.keys()) {
+        if (registrations.has(providerID)) continue
+        registrations.set(
+          providerID,
+          context.session
+            .hook(
+              'http.request',
+              async (event) => {
+                // The id may have been replaced since the hook was registered.
+                if (!sources.has(event.model.providerID)) return
+                event.request = await withoutPluginOnlySettings(event.request)
+              },
+              { providerID },
+            )
+            .catch((error: unknown) => {
+              // Forget the failure so the next `ensure()` retries.
+              registrations.delete(providerID)
+              const message = error instanceof Error ? error.message : String(error)
+              logInfo(
+                `[opencode-litellm] Could not register the request hook for "${providerID}": ${message}`,
+              )
+              return undefined
+            }),
+        )
+      }
+    },
+    async dispose() {
+      const settled = await Promise.all(registrations.values())
+      registrations.clear()
+      await Promise.all(settled.map((registration) => registration?.dispose()))
+    },
+  }
+}
+
 const definition = Plugin.define({
   id: 'opencode-litellm',
   async setup(context) {
@@ -1306,6 +1373,7 @@ const definition = Plugin.define({
     // Providers the dialog replaced under a new id; the transform below
     // removes them from the registry on the next reload.
     const staleProviderIds = new Set<string>()
+    const requestSanitizer = createRequestSanitizer(context, sources)
 
     // Surface LiteLLM in the connect-provider dialog so gateways can be
     // connected from the web UI. Purely additive: a host without the
@@ -1387,11 +1455,6 @@ const definition = Plugin.define({
               ...(provider.settings ?? {}),
               ...runtimeSettings(source),
             }
-            // The host's own settings are kept so later reconciles can
-            // re-derive naming, but discovery-only keys must not survive the
-            // merge: the runtime package sends unknown settings as request
-            // options, and the upstream model API rejects them.
-            for (const key of DISCOVERY_ONLY_SETTINGS) delete settings[key]
             // Integration-managed credentials never belong in settings,
             // even if a stale apiKey was materialized there previously.
             if (source.usesConnectionCredential) delete settings.apiKey
@@ -1449,7 +1512,10 @@ const definition = Plugin.define({
       for (const source of sources.values()) {
         if (!source.cacheOnly) source.pendingPublication = false
       }
+      requestSanitizer.ensure()
     })
+
+    requestSanitizer.ensure()
 
     const controller = new AbortController()
     const inFlight = new Map<string, Promise<void>>()
@@ -1612,6 +1678,7 @@ const definition = Plugin.define({
     return async () => {
       controller.abort()
       await providerRegistration.dispose()
+      await requestSanitizer.dispose()
       await integrationRegistration?.dispose()
     }
   },

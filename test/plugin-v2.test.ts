@@ -1000,21 +1000,16 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await cleanup?.()
   })
 
-  it('keeps discovery-only settings out of a configured provider’s published settings', async () => {
-    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-discovery-keys-'))
+  it('strips plugin-only settings from request bodies sent to owned providers (#73)', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-request-hook-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
     const baseURL = 'http://127.0.0.1:44447'
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input)
-      if (url.endsWith('/v1/model/info')) {
+      if (url.endsWith('/model/info')) {
         return new Response(
           JSON.stringify({
-            data: [
-              {
-                model_name: 'gpt-5',
-                model_info: { key: 'gpt-5', mode: 'chat' },
-              },
-            ],
+            data: [{ model_name: 'gpt-5', model_info: { key: 'gpt-5', mode: 'chat' } }],
           }),
           { status: 200 },
         )
@@ -1032,8 +1027,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         baseURL: `${baseURL}/v1`,
         apiKey: 'example-api-key',
         managementBaseURL: baseURL,
-        modelsEndpoint: '/v1/models',
-        modelInfoEndpoint: '/v1/model/info',
+        modelNameTemplate: '{name} [A]',
       },
       headers: {},
     }
@@ -1049,8 +1043,15 @@ describe('OpenCode 2 plugin entrypoint', () => {
       remove: vi.fn(),
       models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
     }
+    type RequestEvent = { model: { providerID: string }; request: Request }
+    const hooks: Array<{
+      name: string
+      callback: (event: RequestEvent) => Promise<void>
+      options?: { providerID?: string }
+    }> = []
+    const disposeHook = vi.fn(async () => {})
     const context = {
-      app: { name: 'OpenCode', version: '2.0.14', channel: 'stable' },
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
       options: {},
       provider: {
         list: vi.fn(async () => ({ data: [configuredProvider] })),
@@ -1060,18 +1061,70 @@ describe('OpenCode 2 plugin entrypoint', () => {
         }),
         reload: vi.fn(async () => {}),
       },
+      session: {
+        hook: vi.fn(
+          async (
+            name: string,
+            callback: (event: RequestEvent) => Promise<void>,
+            options?: { providerID?: string },
+          ) => {
+            hooks.push({ name, callback, options })
+            return { dispose: disposeHook }
+          },
+        ),
+      },
       event: { subscribe: () => (async function* () {})() },
     } as unknown as Context
+
     const cleanup = await plugin.setup(context)
-    expect(editor.update).toHaveBeenCalled()
-    // The runtime package sends every non-connection setting as a request
-    // option, so a leaked discovery key reaches the upstream model API.
-    expect(configuredProvider.settings).not.toHaveProperty('managementBaseURL')
-    expect(configuredProvider.settings).not.toHaveProperty('modelsEndpoint')
-    expect(configuredProvider.settings).not.toHaveProperty('modelInfoEndpoint')
-    expect(configuredProvider.settings).toMatchObject({ baseURL: `${baseURL}/v1` })
+
+    // One hook per owned provider, scoped so other providers skip it.
+    expect(hooks).toHaveLength(1)
+    expect(hooks[0]).toMatchObject({
+      name: 'http.request',
+      options: { providerID: 'litellm-team-a' },
+    })
+
+    // OpenCode re-applies config settings after the transform, so the keys
+    // reach the request body; the hook must remove only plugin-only keys.
+    const event: RequestEvent = {
+      model: { providerID: 'litellm-team-a' },
+      request: new Request(`${baseURL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer example-api-key' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          stream: true,
+          managementBaseURL: baseURL,
+          modelNameTemplate: '{name} [A]',
+          reasoning_effort: 'low',
+        }),
+      }),
+    }
+    await hooks[0].callback(event)
+    expect(await event.request.json()).toEqual({
+      model: 'gpt-5',
+      stream: true,
+      reasoning_effort: 'low',
+    })
+    expect(event.request.method).toBe('POST')
+    expect(event.request.url).toBe(`${baseURL}/v1/chat/completions`)
+    expect(event.request.headers.get('authorization')).toBe('Bearer example-api-key')
+
+    // A clean body is passed through untouched.
+    const clean = new Request(`${baseURL}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5' }),
+    })
+    const cleanEvent: RequestEvent = { model: { providerID: 'litellm-team-a' }, request: clean }
+    await hooks[0].callback(cleanEvent)
+    expect(cleanEvent.request).toBe(clean)
+
     await cleanup?.()
+    expect(disposeHook).toHaveBeenCalledOnce()
   })
+
   it('reads model info from a separate management host', async () => {
     cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-management-'))
     process.env.XDG_CACHE_HOME = cacheDirectory
@@ -1964,99 +2017,6 @@ describe('OpenCode 2 plugin entrypoint', () => {
     providerTransform!(editor)
     expect([...currentModels.keys()]).toEqual(['vertex/gemini-3-pro'])
     expect(reload).not.toHaveBeenCalled()
-    await cleanup?.()
-  })
-
-  it('keeps custom discovery endpoints when a hydrated provider is reconciled', async () => {
-    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-endpoints-reconcile-'))
-    process.env.XDG_CACHE_HOME = cacheDirectory
-    const baseURL = 'http://127.0.0.1:44474'
-    const endpoints = {
-      managementBaseURL: 'http://127.0.0.1:44475',
-      modelsEndpoint: '/custom/models',
-      modelInfoEndpoint: '/custom/model/info',
-    }
-    const cacheKey = buildCacheKey('litellm-team-c', baseURL, {}, {}, {}, 'example-api-key', endpoints)
-    writeModelCache(cacheKey, { 'gpt-5': { name: 'GPT 5' } })
-    const requested: string[] = []
-    globalThis.fetch = vi.fn(async (input) => {
-      const url = String(input)
-      requested.push(url)
-      if (url.endsWith('/custom/model/info')) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
-      }
-      if (url.endsWith('/custom/models')) {
-        return new Response(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }] }), {
-          status: 200,
-        })
-      }
-      return new Response('not found', { status: 404 })
-    })
-    const configuredProvider = {
-      id: 'litellm-team-c',
-      name: 'Team C',
-      activation: 'enabled',
-      package: '@opencode/ai/providers/openai-compatible',
-      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key', ...endpoints },
-      headers: {},
-    }
-    let registered = false
-    let currentModels = new Map<string, Record<string, unknown>>()
-    const record = () => ({ provider: configuredProvider, models: currentModels })
-    const editor = {
-      list: () => (registered ? [record()] : []),
-      get: (id: string) => (registered && id === configuredProvider.id ? record() : undefined),
-      add: vi.fn(),
-      update: vi.fn((_id: string, update: (provider: typeof configuredProvider) => void) =>
-        update(configuredProvider),
-      ),
-      remove: vi.fn(),
-      models: {
-        set: vi.fn((_id: string, models: Array<Record<string, unknown>>) => {
-          currentModels = new Map(models.map((model) => [String(model.id), model]))
-        }),
-        update: vi.fn(),
-        remove: vi.fn(),
-      },
-    }
-    let providerTransform: ((editor: unknown) => void) | undefined
-    const reload = vi.fn(async () => providerTransform?.(editor))
-    let releaseProviderUpdated!: () => void
-    const providerUpdated = new Promise<void>((resolve) => {
-      releaseProviderUpdated = resolve
-    })
-    const context = {
-      app: { name: 'OpenCode', version: '2.0.19', channel: 'stable' },
-      options: {},
-      provider: {
-        list: vi.fn(async () => ({ data: registered ? [configuredProvider] : [] })),
-        transform: vi.fn(async (transform: (editor: unknown) => void) => {
-          providerTransform = transform
-          transform(editor)
-          return { dispose: vi.fn(async () => {}) }
-        }),
-        reload,
-      },
-      event: {
-        subscribe: () =>
-          (async function* () {
-            await providerUpdated
-            yield { type: 'provider.updated' }
-          })(),
-      },
-    } as unknown as Context
-
-    const cleanup = await plugin.setup(context)
-    requested.length = 0
-    registered = true
-    providerTransform!(editor)
-    expect(configuredProvider.settings).not.toHaveProperty('modelsEndpoint')
-
-    // The host now reports the stripped settings; reconcile must still
-    // discover through the configured endpoints.
-    releaseProviderUpdated()
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
-    expect(requested.filter((url) => /\/v1\/models?(\/|$)/.test(url))).toEqual([])
     await cleanup?.()
   })
 
