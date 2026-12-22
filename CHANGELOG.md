@@ -1,3 +1,10 @@
+# [1.14.0](https://github.com/yuseferi/opencode-litellm/compare/v1.13.2...v1.14.0) (2026-12-22)
+
+
+### Features
+
+* **discovery:** add per-provider requestTimeoutMs option ([#77](https://github.com/yuseferi/opencode-litellm/issues/77)) ([48c4d5c](https://github.com/yuseferi/opencode-litellm/commit/48c4d5c6c203107be2312ee9e4b26f1e51edc5e1))
+
 ## [1.13.2](https://github.com/yuseferi/opencode-litellm/compare/v1.13.1...v1.13.2) (2026-12-22)
 
 
