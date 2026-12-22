@@ -404,7 +404,7 @@ To set the timeout for one provider instead of globally, put `requestTimeoutMs` 
 }
 ```
 
-The setting wins over `LITELLM_REQUEST_TIMEOUT_MS`, which wins over the 15 s default. It is discovery-only: it is not sent as a request option and does not change the cache key.
+The setting wins over `LITELLM_REQUEST_TIMEOUT_MS`, which wins over the 15 s default. It is discovery-only: it is not sent as a request option and does not change the cache key. Values must be positive integers no larger than 2147478647 ms so the timers stay in range; larger or invalid values fall back to `LITELLM_REQUEST_TIMEOUT_MS`, then the default.
 
 ### Custom headers (Cloudflare Access, API gateways)
 

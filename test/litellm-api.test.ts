@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  MAX_REQUEST_TIMEOUT_MS,
   buildAPIURL,
   buildModelInfoMap,
   checkLiteLLMHealth,
@@ -338,8 +339,21 @@ describe('getRequestTimeoutMs', () => {
     expect(getRequestTimeoutMs()).toBe(60000)
   })
 
+  it('accepts the largest timer-safe timeout', () => {
+    process.env[TIMEOUT_ENV] = String(MAX_REQUEST_TIMEOUT_MS)
+    expect(getRequestTimeoutMs()).toBe(MAX_REQUEST_TIMEOUT_MS)
+  })
+
   it('falls back to the default for invalid values', () => {
-    for (const invalid of ['abc', '0', '-5', '12.5', '']) {
+    for (const invalid of [
+      'abc',
+      '0',
+      '-5',
+      '12.5',
+      '',
+      String(MAX_REQUEST_TIMEOUT_MS + 1),
+      '4294967295',
+    ]) {
       process.env[TIMEOUT_ENV] = invalid
       expect(getRequestTimeoutMs()).toBe(15000)
     }
@@ -360,7 +374,16 @@ describe('readRequestTimeoutMs', () => {
 
   it('ignores settings that are not positive integers', () => {
     process.env[TIMEOUT_ENV] = '30000'
-    for (const invalid of ['60000', 0, -5, 12.5, null, undefined]) {
+    for (const invalid of [
+      '60000',
+      0,
+      -5,
+      12.5,
+      null,
+      undefined,
+      MAX_REQUEST_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
       expect(readRequestTimeoutMs({ requestTimeoutMs: invalid })).toBe(30000)
     }
   })
