@@ -1097,6 +1097,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
           stream: true,
           managementBaseURL: baseURL,
           modelNameTemplate: '{name} [A]',
+          requestTimeoutMs: 45000,
           reasoning_effort: 'low',
         }),
       }),
@@ -1279,6 +1280,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         baseURL: 'https://llm.example.com/v1',
         apiKey: 'example-api-key',
         managementBaseURL: 'https://management.llm.example.com',
+        requestTimeoutMs: 45000,
       },
       provider: {
         list: vi.fn(async () => ({ data: [] })),
@@ -1300,6 +1302,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
       { id: 'high', settings: { reasoningEffort: 'high' } },
     ])
     expect(registered[0].info.settings).not.toHaveProperty('managementBaseURL')
+    expect(registered[0].info.settings).not.toHaveProperty('requestTimeoutMs')
 
     await cleanup?.()
   })

@@ -392,6 +392,20 @@ export LITELLM_REQUEST_TIMEOUT_MS=60000
 
 The overall discovery cap scales with it (max of 20 s and the request timeout + 5 s), so a slow proxy never blocks startup indefinitely but isn't cut off mid-flight either. Invalid values fall back to the default.
 
+To set the timeout for one provider instead of globally, put `requestTimeoutMs` in its options (OpenCode 1) or settings (OpenCode 2):
+
+```jsonc
+{
+  "provider": {
+    "litellm": {
+      "options": { "baseURL": "https://llm.example.com/v1", "requestTimeoutMs": 60000 }
+    }
+  }
+}
+```
+
+The setting wins over `LITELLM_REQUEST_TIMEOUT_MS`, which wins over the 15 s default. It is discovery-only: it is not sent as a request option and does not change the cache key. Values must be positive integers no larger than 2147478647 ms so the timers stay in range; larger or invalid values fall back to `LITELLM_REQUEST_TIMEOUT_MS`, then the default.
+
 ### Custom headers (Cloudflare Access, API gateways)
 
 If your LiteLLM proxy is behind Cloudflare Access or another gateway that requires extra HTTP headers, use the provider's `headers` map:
@@ -645,7 +659,7 @@ sequenceDiagram
 4. **Fast path:** if a fresh on-disk cache exists (≤ 7 days old), its models are registered synchronously — startup does not wait on network discovery.
 5. **Cold path:** `/v1/models` and `/v1/model/info` are fetched in parallel. Models are enriched with info metadata (`mode`, token limits, capability flags, per-token pricing — `/v1/models` omits these for database-defined models) and converted into OpenCode model entries with a resolved `name`, inferred `modalities`, and `cost` (USD/1M tokens, converted from LiteLLM's USD/token). Non-chat models (embedding / image / audio) are excluded from the picker.
 6. Discovered models are added alongside user-defined models — never overwriting them — and persisted to the cache.
-7. On `session.created`, the cache is revalidated in the background (throttled to once per 5 minutes). V2 calls `provider.reload()` when the inventory changes; V1 surfaces refreshed entries on the next OpenCode start. The cold path is capped by `DISCOVERY_TIMEOUT_MS` — the larger of 20 s and `LITELLM_REQUEST_TIMEOUT_MS` + 5 s.
+7. On `session.created`, the cache is revalidated in the background (throttled to once per 5 minutes). V2 calls `provider.reload()` when the inventory changes; V1 surfaces refreshed entries on the next OpenCode start. The cold path is capped at the larger of 20 s and the request timeout (`requestTimeoutMs` or `LITELLM_REQUEST_TIMEOUT_MS`) + 5 s.
 
 > The earlier Desktop limitation applied to OpenCode 1's config-hook path. OpenCode 2 registers models through its provider registry transform.
 

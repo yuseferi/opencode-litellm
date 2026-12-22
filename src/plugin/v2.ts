@@ -2,7 +2,7 @@ import { Integration, Model, Plugin, Provider } from '@opencode/plugin'
 import type { Context } from '@opencode/plugin/promise/plugin'
 import type { PluginInput } from '@opencode-ai/plugin'
 import {
-  DISCOVERY_TIMEOUT_MS,
+  discoveryTimeoutMs,
   discoverModels,
   initV2Logging,
   isLiteLLMProvider,
@@ -32,6 +32,7 @@ import {
   normalizeBaseURL,
   autoDetectLiteLLM,
   readDiscoveryEndpoints,
+  readRequestTimeoutMs,
   type DiscoveryEndpoints,
 } from '../utils/litellm-api'
 import { getOpenCodeStoredApiKey, getOpenCodeStoredApiKeySync } from '../utils/opencode-auth'
@@ -130,6 +131,7 @@ interface ProviderSource {
   modelNameTemplate?: string
   providerName: string
   endpoints: DiscoveryEndpoints
+  requestTimeoutMs: number
   cacheKey: string
   models: Model.Info[]
   /**
@@ -491,6 +493,7 @@ const PLUGIN_ONLY_SETTINGS = [
   'managementBaseURL',
   'modelsEndpoint',
   'modelInfoEndpoint',
+  'requestTimeoutMs',
   'providerID',
 ]
 /**
@@ -687,6 +690,7 @@ async function makeProviderSource(
   const providerName = provider?.name || id
   const naming = { formatModelNames, modelNameTemplate, providerId: id, providerName }
   const endpoints = readDiscoveryEndpoints(settings)
+  const requestTimeoutMs = readRequestTimeoutMs(settings)
   // Explicit config beats the URL typed into the dialog, which beats the
   // environment and local port probing.
   const detectedBaseURL = configuredBaseURL
@@ -728,8 +732,9 @@ async function makeProviderSource(
         naming,
         endpoints,
         signInCredential,
+        requestTimeoutMs,
       ),
-      DISCOVERY_TIMEOUT_MS,
+      discoveryTimeoutMs(requestTimeoutMs),
     )
     if (discovered && Object.keys(discovered.models).length > 0) {
       entries = discovered.models
@@ -774,6 +779,7 @@ async function makeProviderSource(
     modelNameTemplate,
     providerName,
     endpoints,
+    requestTimeoutMs,
     cacheKey,
     models: toProviderModels(id, entries ?? {}, {
       providerPackage,
@@ -877,6 +883,7 @@ function makeCachedProviderSource(
   const providerName = provider.name || id
   const naming = { formatModelNames, modelNameTemplate, providerId: id, providerName }
   const endpoints = readDiscoveryEndpoints(settings)
+  const requestTimeoutMs = readRequestTimeoutMs(settings)
   const cacheKey = buildCacheKey(
     id,
     baseURL,
@@ -925,6 +932,7 @@ function makeCachedProviderSource(
     modelNameTemplate,
     providerName,
     endpoints,
+    requestTimeoutMs,
     cacheKey,
     models,
     ownedModelIds: new Set<string>(),
@@ -1024,8 +1032,9 @@ async function refreshProviderSource(
           },
           source.endpoints,
           source.signInCredential,
+          source.requestTimeoutMs,
         ),
-        DISCOVERY_TIMEOUT_MS,
+        discoveryTimeoutMs(source.requestTimeoutMs),
       )
       if (
         !discovered ||

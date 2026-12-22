@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  MAX_REQUEST_TIMEOUT_MS,
   buildAPIURL,
   buildModelInfoMap,
   checkLiteLLMHealth,
@@ -9,6 +10,7 @@ import {
   modelsFromInfoEntries,
   normalizeBaseURL,
   readDiscoveryEndpoints,
+  readRequestTimeoutMs,
 } from '../src/utils/litellm-api'
 
 // The alias map is what these tests assert on; read it the same way discovery
@@ -337,11 +339,69 @@ describe('getRequestTimeoutMs', () => {
     expect(getRequestTimeoutMs()).toBe(60000)
   })
 
+  it('accepts the largest timer-safe timeout', () => {
+    process.env[TIMEOUT_ENV] = String(MAX_REQUEST_TIMEOUT_MS)
+    expect(getRequestTimeoutMs()).toBe(MAX_REQUEST_TIMEOUT_MS)
+  })
+
   it('falls back to the default for invalid values', () => {
-    for (const invalid of ['abc', '0', '-5', '12.5', '']) {
+    for (const invalid of [
+      'abc',
+      '0',
+      '-5',
+      '12.5',
+      '',
+      String(MAX_REQUEST_TIMEOUT_MS + 1),
+      '4294967295',
+    ]) {
       process.env[TIMEOUT_ENV] = invalid
       expect(getRequestTimeoutMs()).toBe(15000)
     }
+  })
+})
+
+describe('readRequestTimeoutMs', () => {
+  it('prefers the setting over the env var and the default', () => {
+    process.env[TIMEOUT_ENV] = '30000'
+    expect(readRequestTimeoutMs({ requestTimeoutMs: 60000 })).toBe(60000)
+  })
+
+  it('falls back to the env var, then the default', () => {
+    expect(readRequestTimeoutMs({})).toBe(15000)
+    process.env[TIMEOUT_ENV] = '30000'
+    expect(readRequestTimeoutMs({})).toBe(30000)
+  })
+
+  it('ignores settings that are not positive integers', () => {
+    process.env[TIMEOUT_ENV] = '30000'
+    for (const invalid of [
+      '60000',
+      0,
+      -5,
+      12.5,
+      null,
+      undefined,
+      MAX_REQUEST_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
+      expect(readRequestTimeoutMs({ requestTimeoutMs: invalid })).toBe(30000)
+    }
+  })
+})
+
+describe('discovery timeout argument', () => {
+  it('applies the explicit timeout to both discovery fetches', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })),
+    )
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    await discoverLiteLLMModels('https://llm.example.com', 'key', undefined, {}, 45000)
+    await fetchLiteLLMModelInfoEntries('https://llm.example.com', 'key', undefined, {}, false, 45000)
+    expect(timeout).toHaveBeenCalledTimes(2)
+    expect(timeout).toHaveBeenNthCalledWith(1, 45000)
+    expect(timeout).toHaveBeenNthCalledWith(2, 45000)
+    timeout.mockRestore()
   })
 })
 

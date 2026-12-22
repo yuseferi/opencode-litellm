@@ -17,6 +17,15 @@ const MODEL_INFO_ENDPOINT = '/v1/model/info'
 // be large and slow to generate.
 const HEALTH_TIMEOUT_MS = 3000
 const DEFAULT_FETCH_TIMEOUT_MS = 15000
+// setTimeout accepts at most a signed 32-bit delay. The overall discovery cap
+// adds 5 s of headroom to the request timeout, so keep that sum in range.
+const MAX_TIMER_MS = 2_147_483_647
+const DISCOVERY_TIMEOUT_HEADROOM_MS = 5000
+export const MAX_REQUEST_TIMEOUT_MS = MAX_TIMER_MS - DISCOVERY_TIMEOUT_HEADROOM_MS
+
+function isValidRequestTimeoutMs(value: number): boolean {
+  return Number.isInteger(value) && value > 0 && value <= MAX_REQUEST_TIMEOUT_MS
+}
 
 /**
  * Per-request timeout for discovery fetches (`/v1/models`,
@@ -30,8 +39,20 @@ export function getRequestTimeoutMs(): number {
   // Number() (not parseInt) so '12.5' or '60abc' fall back to the
   // default instead of silently truncating to a bogus 12 ms timeout.
   const parsed = Number(raw)
-  if (!Number.isInteger(parsed) || parsed <= 0) return DEFAULT_FETCH_TIMEOUT_MS
+  if (!isValidRequestTimeoutMs(parsed)) return DEFAULT_FETCH_TIMEOUT_MS
   return parsed
+}
+
+/**
+ * Discovery timeout for one provider: `requestTimeoutMs` from its
+ * options/settings, else `LITELLM_REQUEST_TIMEOUT_MS`, else the default.
+ * A setting that is not a positive integer in the timer-supported range
+ * is ignored.
+ */
+export function readRequestTimeoutMs(options: Record<string, unknown>): number {
+  const raw = options.requestTimeoutMs
+  if (typeof raw === 'number' && isValidRequestTimeoutMs(raw)) return raw
+  return getRequestTimeoutMs()
 }
 
 /**
@@ -169,12 +190,13 @@ export async function discoverLiteLLMModels(
   apiKey?: string,
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
+  timeoutMs: number = getRequestTimeoutMs(),
 ): Promise<LiteLLMModel[]> {
   const url = buildAPIURL(baseURL, endpoints.modelsEndpoint)
   const response = await fetch(url, {
     method: 'GET',
     headers: buildHeaders(apiKey, customHeaders),
-    signal: AbortSignal.timeout(getRequestTimeoutMs()),
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
   if (!response.ok) {
@@ -225,6 +247,7 @@ export async function fetchLiteLLMModelInfoEntries(
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
   signInCredential = false,
+  timeoutMs: number = getRequestTimeoutMs(),
 ): Promise<LiteLLMModelInfoEntry[]> {
   const url = resolveModelInfoURL(baseURL, endpoints)
   const response = await fetch(url, {
@@ -233,7 +256,7 @@ export async function fetchLiteLLMModelInfoEntries(
       credentialForTarget(url, baseURL, apiKey, signInCredential),
       customHeaders,
     ),
-    signal: AbortSignal.timeout(getRequestTimeoutMs()),
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
   if (!response.ok) {
