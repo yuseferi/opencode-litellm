@@ -25,6 +25,7 @@ import {
   buildCacheKey,
   readModelCacheEntry,
   readModelCacheSavedAt,
+  shouldReplaceModelCache,
   writeModelCache,
 } from '../utils/model-cache'
 import {
@@ -734,7 +735,7 @@ async function makeProviderSource(
       entries = discovered.models
       responsesIds = discovered.responsesIds
       hints = discovered.hints
-      writeModelCache(cacheKey, entries, responsesIds, hints, discovered.displayNames)
+      writeModelCache(cacheKey, entries, responsesIds, hints, discovered.displayNames, discovered.partial)
     } else {
       entries = null
       responsesIds = []
@@ -973,14 +974,17 @@ async function refreshProviderSource(
   source: ProviderSource,
   inFlight: Map<string, Promise<void>>,
 ): Promise<void> {
-  const activeRefresh = inFlight.get(source.cacheKey)
+  // A credential switch can re-key the source while this refresh awaits, so
+  // the refresh keeps the key it started with for its cache and registration.
+  const cacheKey = source.cacheKey
+  const activeRefresh = inFlight.get(cacheKey)
   if (activeRefresh) {
     await activeRefresh
     if (source.refreshRequired) await refreshProviderSource(context, source, inFlight)
     return
   }
 
-  const savedAt = readModelCacheSavedAt(source.cacheKey)
+  const savedAt = readModelCacheSavedAt(cacheKey)
   if (
     !source.refreshRequired &&
     savedAt !== null &&
@@ -1026,8 +1030,15 @@ async function refreshProviderSource(
       if (
         !discovered ||
         Object.keys(discovered.models).length === 0 ||
-        apiKey !== source.apiKey
+        apiKey !== source.apiKey ||
+        cacheKey !== source.cacheKey
       ) {
+        return
+      }
+      if (!shouldReplaceModelCache(cacheKey, discovered.partial)) {
+        logInfo(
+          `[opencode-litellm] Kept the cached model list for provider "${source.id}": the refresh had no model info, so it lacks reasoning efforts and costs.`,
+        )
         return
       }
 
@@ -1039,11 +1050,12 @@ async function refreshProviderSource(
       })
       if (JSON.stringify(models) === JSON.stringify(source.models)) {
         writeModelCache(
-          source.cacheKey,
+          cacheKey,
           discovered.models,
           discovered.responsesIds,
           discovered.hints,
           discovered.displayNames,
+          discovered.partial,
         )
         source.refreshRequired = false
         return
@@ -1059,13 +1071,15 @@ async function refreshProviderSource(
       }
 
       writeModelCache(
-        source.cacheKey,
+        cacheKey,
         discovered.models,
         discovered.responsesIds,
         discovered.hints,
         discovered.displayNames,
+        discovered.partial,
       )
-      source.refreshRequired = false
+      // A switch during the reload leaves the new credential's refresh pending.
+      if (source.cacheKey === cacheKey) source.refreshRequired = false
       logInfo(
         `[opencode-litellm] Refreshed ${models.length} models for provider "${source.id}"; the provider registry was reloaded.`,
       )
@@ -1073,10 +1087,10 @@ async function refreshProviderSource(
       const message = error instanceof Error ? error.message : String(error)
       logInfo(`[opencode-litellm] Background refresh failed for provider "${source.id}": ${message}`)
     } finally {
-      if (inFlight.get(source.cacheKey) === refresh) inFlight.delete(source.cacheKey)
+      if (inFlight.get(cacheKey) === refresh) inFlight.delete(cacheKey)
     }
   })()
-  inFlight.set(source.cacheKey, refresh)
+  inFlight.set(cacheKey, refresh)
   await refresh
 }
 
@@ -1136,6 +1150,38 @@ async function refreshConnectionCredential(
     source.apiKey = nextKey
     source.usesConnectionCredential = nextUsesConnection
     source.signInCredential = nextSignIn
+    // The cache key carries the credential identity, so a switch must re-key
+    // the source; otherwise the partial-list guard reads the old credential's
+    // cache. A sign-in is keyed by its credential id, as in makeProviderSource.
+    const credentialID =
+      nextUsesConnection && credential?.type === 'oauth' && connection?.type === 'credential'
+        ? connection.id
+        : undefined
+    source.cacheKey = buildCacheKey(
+      source.id,
+      source.baseURL,
+      source.filters,
+      source.capabilities,
+      {
+        formatModelNames: source.formatModelNames,
+        modelNameTemplate: source.modelNameTemplate,
+        providerId: source.id,
+        providerName: source.providerName,
+      },
+      credentialID ?? nextKey,
+      source.endpoints,
+    )
+    // Publish the new credential's cached inventory with the reload, because
+    // the partial-list guard keeps that cache instead of re-reading it.
+    const cacheEntry = readModelCacheEntry(source.cacheKey)
+    if (cacheEntry && Object.keys(cacheEntry.models).length > 0) {
+      source.models = toProviderModels(source.id, cacheEntry.models, {
+        providerPackage: source.package,
+        responsesIds: new Set(cacheEntry.responsesIds),
+        hints: cacheEntry.hints,
+        compatibility: source.compatibility,
+      })
+    }
     source.credentialReloadRequired = true
     return true
   } catch (error) {

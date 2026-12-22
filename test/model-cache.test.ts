@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { readModelCache, readModelCacheEntry, readModelCacheResponsesIds, readModelCacheSavedAt, writeModelCache, buildCacheKey } from '../src/utils/model-cache'
+import { readModelCache, readModelCacheEntry, readModelCacheResponsesIds, readModelCacheSavedAt, shouldReplaceModelCache, writeModelCache, buildCacheKey } from '../src/utils/model-cache'
 
 const KEY = 'litellm@http://localhost:4000'
 
@@ -77,6 +77,7 @@ describe('model cache', () => {
       responsesIds: ['responses'],
       hints: {},
       displayNames: {},
+      partial: false,
     })
   })
 
@@ -150,6 +151,37 @@ describe('model cache', () => {
   it('never leaves temp files behind', () => {
     const dir = join(cacheHome, 'opencode-litellm')
     expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([])
+  })
+})
+
+describe('shouldReplaceModelCache', () => {
+  it('always lets a complete result replace the cache', () => {
+    writeModelCache('complete-over-complete@http://x', { m: {} })
+    expect(shouldReplaceModelCache('complete-over-complete@http://x', false)).toBe(true)
+    writeModelCache('complete-over-partial@http://x', { m: {} }, [], {}, {}, true)
+    expect(shouldReplaceModelCache('complete-over-partial@http://x', false)).toBe(true)
+  })
+
+  it('never lets a partial result replace a complete cache', () => {
+    writeModelCache('partial-over-complete@http://x', { m: {} })
+    expect(readModelCacheEntry('partial-over-complete@http://x')?.partial).toBe(false)
+    expect(shouldReplaceModelCache('partial-over-complete@http://x', true)).toBe(false)
+  })
+
+  it('lets a partial result fill a missing or partial cache', () => {
+    expect(shouldReplaceModelCache('partial-over-missing@http://x', true)).toBe(true)
+    writeModelCache('partial-over-partial@http://x', { m: {} }, [], {}, {}, true)
+    expect(readModelCacheEntry('partial-over-partial@http://x')?.partial).toBe(true)
+    expect(shouldReplaceModelCache('partial-over-partial@http://x', true)).toBe(true)
+  })
+
+  it('treats a cache written before the partial flag as complete', () => {
+    writeModelCache('legacy@http://x', { m: {} })
+    rewriteCacheFile('legacy@http://x', (parsed) => {
+      delete parsed.partial
+    })
+    expect(readModelCacheEntry('legacy@http://x')?.partial).toBe(false)
+    expect(shouldReplaceModelCache('legacy@http://x', true)).toBe(false)
   })
 })
 
