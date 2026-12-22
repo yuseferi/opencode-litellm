@@ -1,3 +1,11 @@
+## [1.13.2](https://github.com/yuseferi/opencode-litellm/compare/v1.13.1...v1.13.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cache:** keep the last complete model cache when model info fails ([#75](https://github.com/yuseferi/opencode-litellm/issues/75)) ([5ce48f4](https://github.com/yuseferi/opencode-litellm/commit/5ce48f45e1eb2f44fb42f2d1b27ad670202c13c1))
+* **v2:** keep discovery-only settings out of request options ([#74](https://github.com/yuseferi/opencode-litellm/issues/74)) ([e92196b](https://github.com/yuseferi/opencode-litellm/commit/e92196bef3e8243c2826e8c389deb76564fc6f11))
+
 ## [1.13.1](https://github.com/yuseferi/opencode-litellm/compare/v1.13.0...v1.13.1) (2026-12-16)
 
 
