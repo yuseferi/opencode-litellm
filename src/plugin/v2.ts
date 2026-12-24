@@ -1863,6 +1863,9 @@ const definition = Plugin.define({
             name: 'litellm_status',
             description:
               'Report LiteLLM proxy health, model counts, key spend/budget and observed response cost/fallbacks.',
+            // Offer the tool to the model directly; omit Code Mode so agents
+            // that do not use the `execute` wrapper can still call it.
+            options: { codemode: false },
             input: {
               type: 'object',
               properties: {
@@ -1899,10 +1902,7 @@ const definition = Plugin.define({
                   typeof request.includeUsage === 'boolean' ? request.includeUsage : undefined,
               })
               const report = formatStatusReport(statuses)
-              return {
-                content: [{ type: 'text' as const, text: report }],
-                metadata: { providers: statuses },
-              }
+              return { content: report }
             },
           })
         })

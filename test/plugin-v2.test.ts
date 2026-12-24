@@ -5200,8 +5200,11 @@ describe('OpenCode 2 plugin entrypoint', () => {
       }),
     })
 
+    expect(statusTool.options).toEqual({ codemode: false })
     const result = await statusTool.execute({ provider: 'litellm' }, {} as never)
-    const report = result.content.map((part: { text: string }) => part.text).join('\n')
+    // Plain text content only: structured metadata hung the host tool runner.
+    expect(result.metadata).toBeUndefined()
+    const report = result.content as string
     expect(report).toContain('LiteLLM status:')
     expect(report).toContain(
       `- litellm (LiteLLM, ${baseURL}): healthy (HTTP 200, db=connected, version=1.42.0`,
@@ -5212,7 +5215,6 @@ describe('OpenCode 2 plugin entrypoint', () => {
       'observed: 1 response, 0 fallbacks, $0.0025 observed cost, last call call-77',
     )
     expect(report).not.toContain('sk-must-not-appear')
-    expect(result.metadata.providers[0].modelIds).toEqual(['gpt-5'])
 
     // Skipping health/usage makes no network calls and omits both sections.
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length
@@ -5221,7 +5223,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
       {} as never,
     )
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore)
-    const skippedReport = skipped.content[0].text as string
+    const skippedReport = skipped.content as string
     expect(skippedReport).toContain('health check skipped')
     expect(skippedReport).not.toContain('usage:')
 
