@@ -87,6 +87,10 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🎚️ **Capability overrides** | `modelCapabilities` forces or retracts per-model capability flags (`supports_vision`, `supports_function_calling`, …) when `/v1/model/info` is unavailable or disagrees with your deployment. |
 | 🗂️ **Split-host discovery** | `managementBaseURL`, `modelsEndpoint` and `modelInfoEndpoint` point discovery at a management API or catalog served from a different host than the model API — as a path or a full URL — and the health check, cache identity and both entrypoints follow. |
 | 💾 **Prompt caching (OpenCode 2.0.28+)** | Chat models whose deployment accepts Anthropic `cache_control` markers are registered with `compatibility.cacheFormat: "anthropic"`, so OpenCode 2 places cache breakpoints as it does for a native Anthropic provider. `modelCompatibility` corrects this per model. |
+| 🏷️ **Routing tags & metadata (OpenCode 2)** | `routingTags` and `requestMetadata` attach LiteLLM `x-litellm-tags` and `x-litellm-spend-logs-metadata` headers per request, with `{provider_id}`, `{provider_name}`, `{model}`, `{agent}`, `{session_id}` and `{kind}` placeholders. `modelByKind` aliases the requested model for `title`, `compaction`, `generate` or `primary` requests. |
+| 🧾 **Response telemetry & retries (OpenCode 2)** | Reads LiteLLM's response cost, fallback, call-id and deployment headers: proxy-side fallbacks are logged, `logResponseCost` optionally logs the billed cost, and `Retry-After` on 429/5xx responses is honored by the retry hook. |
+| 🔄 **Manual refresh (OpenCode 2)** | The `/litellm-refresh` command re-discovers every owned provider immediately, bypassing the 5-minute background refresh throttle, and reloads the registry when the inventory changed. |
+| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint), model count, key spend/budget from `/key/info`, and observed response cost/fallback stats since startup. Secrets and API keys are never printed. |
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s per probe); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | V1 logs go through OpenCode's log API; V2 logs use the V2 plugin host's console logging. |
 | 🤝 **Non-destructive merge** | Only adds models you don't already have configured. Hand-curated entries are preserved verbatim. |
@@ -617,6 +621,64 @@ To correct the inference per model id, set `cacheFormat` to `"anthropic"`, `"ali
 - Overrides are applied when models are registered, not during discovery, so changing them does not start a new discovery.
 - Neither applies on OpenCode 1.
 
+### Routing tags, metadata and per-kind models (OpenCode 2)
+
+OpenCode 2 exposes `session.hook` events with the session, agent, model and request kind (`primary`, `compaction`, `title`, `generate`). The plugin uses them to add LiteLLM's governance headers and to route auxiliary requests to a cheaper alias:
+
+```jsonc
+{
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "http://localhost:4000/v1",
+        "routingTags": ["opencode", "{provider_id}", "agent-{agent}"],
+        "requestMetadata": {
+          "session_id": "{session_id}",
+          "agent": "{agent}",
+          "request_kind": "{kind}"
+        },
+        "modelByKind": {
+          "title": "gpt-4o-mini",
+          "compaction": "gpt-4o-mini"
+        },
+        "logResponseCost": true
+      }
+    }
+  }
+}
+```
+
+- `routingTags` accepts a string array or a comma-separated string and is sent as `x-litellm-tags`. Existing tags from `headers`/`customHeaders` are preserved and merged without duplicates.
+- `requestMetadata` is serialized as `x-litellm-spend-logs-metadata`; existing JSON metadata is merged, with these keys taking precedence.
+- Placeholders: `{provider_id}` / `{provider}` (provider id), `{provider_name}`, `{model}` (requested model id), `{agent}`, `{session_id}` and `{kind}`. Missing values expand to an empty string.
+- `modelByKind` rewrites the request body's `model` field for matching request kinds to the given LiteLLM model alias. Leave a kind out to keep the original model. The requested model id in `{model}` stays the original one.
+- `logResponseCost: true` logs LiteLLM's `x-litellm-response-cost` for each response. Proxy-side fallbacks (`x-litellm-attempted-fallbacks` / `x-litellm-fallback-reason`) are always logged, together with `x-litellm-call-id` and `x-litellm-model-id`.
+- On 429/5xx responses carrying `Retry-After`, the plugin remembers the delay and asks OpenCode to retry after that delay (capped at 60 s) through the session `retry` hook. Other decisions are left untouched.
+- All four settings are plugin-only and stripped from outgoing request bodies. They apply on OpenCode 2; the OpenCode 1 path ignores them without leaking them into runtime options.
+- `/litellm-refresh` forces discovery for every plugin-owned provider on demand. Results and errors go to the host log, like the background refresh.
+
+### Health, spend and status (OpenCode 2)
+
+`/litellm-status` logs a summary for every plugin-owned provider: readiness (probed via `GET /health/readiness`, or the configured models endpoint on older proxies without that route), model count, cache age, whether the provider is configured or auto-detected, spend/budget from `GET /key/info` (when a key is available), and response cost/fallback totals observed since the plugin started. `/key/info` is read-only and never prints the key; failures (e.g. 401) appear as `unavailable` without breaking the rest of the report.
+
+To give the agent the same report inline, opt into the `litellm_status` tool — it is off by default so it adds no tool to other sessions:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-plugin-litellm@latest",
+      "options": {
+        "baseURL": "https://litellm.internal.example.com/v1",
+        "statusTool": true
+      }
+    }
+  ]
+}
+```
+
+Or set `LITELLM_STATUS_TOOL=true`. The tool accepts optional `provider` (filter by id), `includeHealth`, and `includeUsage` booleans; probes are capped at 5 s each. The status command and tool are OpenCode 2 only; `statusTool` is stripped from provider request settings on both versions.
+
 ## 🔧 How it works
 
 ```mermaid
@@ -842,8 +904,10 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the full contributor workflow.
 
 ## 🗺️ Roadmap
 
-- [ ] Optional cost/latency overlay using LiteLLM's `/spend` and `/health` endpoints
-- [ ] `chat.params` hook for injecting LiteLLM routing tags / fallbacks
+- [x] Proxy health and key spend/budget status via `/litellm-status` and the opt-in `litellm_status` tool
+- [x] Session hooks for injecting LiteLLM routing tags, spend-log metadata and per-kind model aliases
+- [x] Response cost/fallback telemetry and `Retry-After` aware retries
+- [x] `/litellm-refresh` command for an immediate catalog refresh
 
 Have an idea? [Open an issue](https://github.com/yuseferi/opencode-litellm/issues/new).
 

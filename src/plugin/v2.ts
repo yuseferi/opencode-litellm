@@ -47,6 +47,26 @@ import {
 import type { ModelCompatibility } from '../utils/model-compatibility'
 import type { ModelFilters } from '../utils/model-filter'
 import type { ModelHints } from '../utils/model-cache'
+import {
+  applyRequestRouting,
+  parseRequestRouting,
+  type RequestRoutingConfig,
+} from '../utils/request-routing'
+import {
+  clampRetryAfterMs,
+  isRetryableStatus,
+  readResponseTelemetry,
+  readRetryAfterMs,
+  recordResponseTelemetry,
+  type ProviderTelemetryStats,
+  type RetryAfterHint,
+} from '../utils/response-telemetry'
+import {
+  fetchKeyUsage,
+  formatStatusReport,
+  probeLiteLLMHealth,
+  type ProviderStatusSummary,
+} from '../utils/litellm-status'
 
 const CHAT_PROVIDER_ID = 'litellm'
 const OPENAI_COMPATIBLE_PACKAGE = '@opencode/ai/providers/openai-compatible'
@@ -132,6 +152,8 @@ interface ProviderSource {
   providerName: string
   endpoints: DiscoveryEndpoints
   requestTimeoutMs: number
+  /** Outbound routing tags/metadata and per-kind model aliases from settings. */
+  routing: RequestRoutingConfig
   cacheKey: string
   models: Model.Info[]
   /**
@@ -495,33 +517,12 @@ const PLUGIN_ONLY_SETTINGS = [
   'modelInfoEndpoint',
   'requestTimeoutMs',
   'providerID',
+  'routingTags',
+  'requestMetadata',
+  'modelByKind',
+  'logResponseCost',
+  'statusTool',
 ]
-/**
- * OpenCode merges a provider's config settings back over the transform's
- * output, and the runtime package sends every unrecognized setting in the
- * request body, so plugin-only keys can only be removed from the outgoing
- * request itself.
- */
-async function withoutPluginOnlySettings(request: Request): Promise<Request> {
-  const mediaType = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
-  if (!request.body || !mediaType || !(mediaType === 'application/json' || mediaType.endsWith('+json'))) {
-    return request
-  }
-  let body: unknown
-  try {
-    body = JSON.parse(await request.clone().text())
-  } catch {
-    return request
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return request
-  const record = body as Record<string, unknown>
-  const leaked = PLUGIN_ONLY_SETTINGS.filter((key) => Object.hasOwn(record, key))
-  if (leaked.length === 0) return request
-  for (const key of leaked) delete record[key]
-  const headers = new Headers(request.headers)
-  headers.delete('content-length')
-  return new Request(request, { headers, body: JSON.stringify(record) })
-}
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
   for (const key of PLUGIN_ONLY_SETTINGS) {
@@ -691,6 +692,7 @@ async function makeProviderSource(
   const naming = { formatModelNames, modelNameTemplate, providerId: id, providerName }
   const endpoints = readDiscoveryEndpoints(settings)
   const requestTimeoutMs = readRequestTimeoutMs(settings)
+  const routing = parseRequestRouting(settings)
   // Explicit config beats the URL typed into the dialog, which beats the
   // environment and local port probing.
   const detectedBaseURL = configuredBaseURL
@@ -780,6 +782,7 @@ async function makeProviderSource(
     providerName,
     endpoints,
     requestTimeoutMs,
+    routing,
     cacheKey,
     models: toProviderModels(id, entries ?? {}, {
       providerPackage,
@@ -884,6 +887,7 @@ function makeCachedProviderSource(
   const naming = { formatModelNames, modelNameTemplate, providerId: id, providerName }
   const endpoints = readDiscoveryEndpoints(settings)
   const requestTimeoutMs = readRequestTimeoutMs(settings)
+  const routing = parseRequestRouting(settings)
   const cacheKey = buildCacheKey(
     id,
     baseURL,
@@ -933,6 +937,7 @@ function makeCachedProviderSource(
     providerName,
     endpoints,
     requestTimeoutMs,
+    routing,
     cacheKey,
     models,
     ownedModelIds: new Set<string>(),
@@ -1360,49 +1365,170 @@ async function publishConnectedSource(
 }
 
 /**
- * Strip plugin-only settings from model requests to the providers this plugin
- * owns. Each hook is scoped to one provider id, so requests to other
- * providers skip the hook entirely. `ensure()` registers hooks for sources
- * added since the last call. Hosts without session HTTP hooks are skipped.
+ * Session hooks for the providers this plugin owns. Each hook is scoped to
+ * one provider id, so requests to other providers skip it entirely.
+ *
+ * - `http.request`: strips plugin-only settings, adds LiteLLM routing tags /
+ *   spend metadata, and rewrites the model for configured request kinds.
+ * - `http.response`: reads LiteLLM telemetry (cost, fallback, call id) and
+ *   remembers `Retry-After` for throttled/error responses.
+ * - `retry`: honors that `Retry-After` hint when the host is about to retry.
+ *
+ * `ensure()` registers hooks for sources added since the last call. Hosts
+ * without session hooks are skipped.
  */
-function createRequestSanitizer(
+function createSessionHooks(
   context: Context,
   sources: ReadonlyMap<string, ProviderSource>,
+  telemetryStats: Map<string, ProviderTelemetryStats>,
 ): { ensure(): void; dispose(): Promise<void> } {
-  const registrations = new Map<string, Promise<{ dispose(): Promise<void> } | undefined>>()
+  const registrations = new Map<
+    string,
+    Promise<Array<{ dispose(): Promise<void> } | undefined> | undefined>
+  >()
+  const retryHints = new Map<string, RetryAfterHint>()
+  const retryKey = (sessionID: string, providerID: string, modelID: string): string =>
+    `${sessionID}\u0000${providerID}\u0000${modelID}`
+
   return {
     ensure() {
       if (!context.session?.hook) return
+      const hook = context.session.hook.bind(context.session)
       for (const providerID of sources.keys()) {
         if (registrations.has(providerID)) continue
         registrations.set(
           providerID,
-          context.session
-            .hook(
+          (async () => {
+            const registerOptional = async (
+              name: 'http.response' | 'retry',
+              callback: (event: any) => void | Promise<void>,
+            ): Promise<{ dispose(): Promise<void> } | undefined> => {
+              try {
+                return await hook(name, callback, { providerID })
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                logInfo(
+                  `[opencode-litellm] Could not register the "${name}" hook for "${providerID}": ${message}`,
+                )
+                return undefined
+              }
+            }
+
+            // Start all three registrations in the same tick. The request hook
+            // is the primary one: if it fails, optional registrations are
+            // disposed and the next `ensure()` retries.
+            const requestPromise = hook(
               'http.request',
               async (event) => {
                 // The id may have been replaced since the hook was registered.
-                if (!sources.has(event.model.providerID)) return
-                event.request = await withoutPluginOnlySettings(event.request)
+                const source = sources.get(event.model.providerID)
+                if (!source) return
+                event.request = await applyRequestRouting(
+                  event.request,
+                  source.routing,
+                  {
+                    providerId: source.id,
+                    providerName: source.providerName,
+                    modelId: String(event.model.id ?? ''),
+                    agent: String(event.agent ?? ''),
+                    sessionId: String(event.sessionID ?? ''),
+                    kind: event.kind,
+                  },
+                  PLUGIN_ONLY_SETTINGS,
+                )
               },
               { providerID },
             )
-            .catch((error: unknown) => {
-              // Forget the failure so the next `ensure()` retries.
-              registrations.delete(providerID)
-              const message = error instanceof Error ? error.message : String(error)
-              logInfo(
-                `[opencode-litellm] Could not register the request hook for "${providerID}": ${message}`,
+            const responsePromise = registerOptional('http.response', (event) => {
+              const source = sources.get(event.model.providerID)
+              if (!source) return
+              const telemetry = readResponseTelemetry(event.response.headers)
+              recordResponseTelemetry(telemetryStats, source.id, telemetry)
+              const modelID = String(event.model.id ?? '')
+              if (isRetryableStatus(event.response.status)) {
+                const retryAfter = readRetryAfterMs(event.response.headers)
+                if (retryAfter !== undefined) {
+                  const delayMs = clampRetryAfterMs(retryAfter)
+                  retryHints.set(retryKey(String(event.sessionID), source.id, modelID), {
+                    delayMs,
+                    // Keep the hint long enough for the host to schedule the
+                    // retry even when the header asks for a short delay.
+                    expiresAt: Date.now() + Math.max(delayMs, 60_000),
+                  })
+                }
+              }
+              if (
+                (telemetry.attemptedFallbacks ?? 0) > 0 ||
+                telemetry.fallbackReason !== undefined
+              ) {
+                const details = [
+                  telemetry.modelGroup ?? modelID,
+                  telemetry.modelID ? `deployment=${telemetry.modelID}` : undefined,
+                  telemetry.fallbackReason ? `reason=${telemetry.fallbackReason}` : undefined,
+                  telemetry.callID ? `call=${telemetry.callID}` : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+                logInfo(
+                  `[opencode-litellm] LiteLLM served a fallback response for "${modelID}"${details ? ` (${details})` : ''}.`,
+                )
+              }
+              if (source.routing.logResponseCost && telemetry.cost !== undefined) {
+                logInfo(
+                  `[opencode-litellm] LiteLLM request cost $${telemetry.cost} for "${modelID}"${telemetry.callID ? ` (call=${telemetry.callID})` : ''}.`,
+                )
+              }
+            })
+            const retryPromise = registerOptional('retry', (event) => {
+              const source = sources.get(event.model.providerID)
+              if (!source) return
+              const key = retryKey(
+                String(event.sessionID),
+                source.id,
+                String(event.model.id ?? ''),
               )
-              return undefined
-            }),
+              const hint = retryHints.get(key)
+              if (!hint) return
+              if (hint.expiresAt < Date.now()) {
+                retryHints.delete(key)
+                return
+              }
+              if (!isRetryableStatus(event.error?.status)) return
+              retryHints.delete(key)
+              event.decision = { retry: true, delay: hint.delayMs }
+            })
+
+            let requestRegistration: { dispose(): Promise<void> }
+            try {
+              requestRegistration = await requestPromise
+            } catch (error) {
+              const optional = await Promise.all([responsePromise, retryPromise])
+              await Promise.all(optional.map((registration) => registration?.dispose()))
+              throw error
+            }
+            const optional = await Promise.all([responsePromise, retryPromise])
+            return [requestRegistration, ...optional]
+          })().catch((error: unknown) => {
+            // Forget the failure so the next `ensure()` retries.
+            registrations.delete(providerID)
+            const message = error instanceof Error ? error.message : String(error)
+            logInfo(
+              `[opencode-litellm] Could not register the request hook for "${providerID}": ${message}`,
+            )
+            return undefined
+          }),
         )
       }
     },
     async dispose() {
       const settled = await Promise.all(registrations.values())
       registrations.clear()
-      await Promise.all(settled.map((registration) => registration?.dispose()))
+      retryHints.clear()
+      await Promise.all(
+        settled.flatMap((registrationsForProvider) =>
+          (registrationsForProvider ?? []).map((registration) => registration?.dispose()),
+        ),
+      )
     },
   }
 }
@@ -1431,7 +1557,8 @@ const definition = Plugin.define({
     // Providers the dialog replaced under a new id; the transform below
     // removes them from the registry on the next reload.
     const staleProviderIds = new Set<string>()
-    const requestSanitizer = createRequestSanitizer(context, sources)
+    const telemetryStats = new Map<string, ProviderTelemetryStats>()
+    const sessionHooks = createSessionHooks(context, sources, telemetryStats)
 
     // Surface LiteLLM in the connect-provider dialog so gateways can be
     // connected from the web UI. Purely additive: a host without the
@@ -1570,10 +1697,10 @@ const definition = Plugin.define({
       for (const source of sources.values()) {
         if (!source.cacheOnly) source.pendingPublication = false
       }
-      requestSanitizer.ensure()
+      sessionHooks.ensure()
     })
 
-    requestSanitizer.ensure()
+    sessionHooks.ensure()
 
     const controller = new AbortController()
     const inFlight = new Map<string, Promise<void>>()
@@ -1640,6 +1767,149 @@ const definition = Plugin.define({
         if (reconcileAgain) void reconcileAndReload()
       })
       return reconcileRunning
+    }
+
+    const STATUS_TIMEOUT_MS = 5000
+    const collectStatuses = async (
+      options: { provider?: string; includeHealth?: boolean; includeUsage?: boolean } = {},
+    ): Promise<ProviderStatusSummary[]> => {
+      const current = [...sources.values()].filter(
+        (source) => !options.provider || source.id === options.provider,
+      )
+      const includeHealth = options.includeHealth !== false
+      const includeUsage = options.includeUsage !== false
+      return Promise.all(
+        current.map(async (source) => {
+          const timeoutMs = Math.min(source.requestTimeoutMs, STATUS_TIMEOUT_MS)
+          const [health, usageResult] = await Promise.all([
+            includeHealth
+              ? probeLiteLLMHealth(
+                  source.baseURL,
+                  source.apiKey,
+                  source.customHeaders,
+                  source.endpoints,
+                  timeoutMs,
+                )
+              : Promise.resolve(undefined),
+            includeUsage
+              ? fetchKeyUsage(source.baseURL, source.apiKey, source.customHeaders, timeoutMs)
+              : Promise.resolve(undefined),
+          ])
+          return {
+            id: source.id,
+            name: source.name,
+            baseURL: source.baseURL,
+            modelCount: source.models.length,
+            modelIds: source.models.map((model) => String(model.id)),
+            fallbackSource: source.fromFallback,
+            cacheSavedAt: readModelCacheSavedAt(source.cacheKey) ?? undefined,
+            health,
+            usage: usageResult?.usage,
+            usageError: usageResult?.usage ? undefined : usageResult?.error,
+            usageStatus: usageResult?.status,
+            stats: telemetryStats.get(source.id),
+          }
+        }),
+      )
+    }
+
+    // /litellm-refresh: force an immediate model refresh for every owned
+    // provider, bypassing the background throttle. /litellm-status: log a
+    // health/spend summary. Purely additive; hosts without the command API
+    // keep working.
+    let commandRegistration: { dispose(): Promise<void> } | undefined
+    if (context.command?.transform) {
+      try {
+        commandRegistration = await context.command.transform((editor) => {
+          editor.add({
+            name: 'litellm-refresh',
+            description: 'Refresh LiteLLM models from the configured proxy now',
+            execute: async () => {
+              await reconcileAndReload()
+              const current = [...sources.values()]
+              for (const source of current) source.refreshRequired = true
+              await refreshProviderSources(context, current, inFlight)
+              logInfo(
+                `[opencode-litellm] Manual refresh completed for ${current.length} LiteLLM provider(s).`,
+              )
+            },
+          })
+          editor.add({
+            name: 'litellm-status',
+            description: 'Show LiteLLM proxy health, model counts and spend/budget summary',
+            execute: async () => {
+              await reconcileAndReload()
+              const report = formatStatusReport(await collectStatuses())
+              logInfo(`[opencode-litellm] ${report}`)
+            },
+          })
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logInfo(`[opencode-litellm] Could not register the LiteLLM commands: ${message}`)
+      }
+    }
+
+    // Opt-in agent tool exposing the same status report inline. Disabled by
+    // default so it does not add a tool to every session; enable with the
+    // `statusTool: true` plugin option or LITELLM_STATUS_TOOL=true.
+    const statusToolEnabled =
+      pluginOptions.statusTool === true || process.env.LITELLM_STATUS_TOOL === 'true'
+    let toolRegistration: { dispose(): Promise<void> } | undefined
+    if (statusToolEnabled && context.tool?.transform) {
+      try {
+        toolRegistration = await context.tool.transform((editor) => {
+          editor.add({
+            name: 'litellm_status',
+            description:
+              'Report LiteLLM proxy health, model counts, key spend/budget and observed response cost/fallbacks.',
+            input: {
+              type: 'object',
+              properties: {
+                provider: {
+                  type: 'string',
+                  description: 'Only report the provider with this id.',
+                },
+                includeHealth: {
+                  type: 'boolean',
+                  description: 'Probe the proxy readiness endpoint (default true).',
+                },
+                includeUsage: {
+                  type: 'boolean',
+                  description: 'Read key spend and budget from /key/info (default true).',
+                },
+              },
+              additionalProperties: false,
+            },
+            execute: async (input: unknown) => {
+              const request =
+                input && typeof input === 'object'
+                  ? (input as Record<string, unknown>)
+                  : ({} as Record<string, unknown>)
+              const statuses = await collectStatuses({
+                provider:
+                  typeof request.provider === 'string' && request.provider.trim()
+                    ? request.provider.trim()
+                    : undefined,
+                includeHealth:
+                  typeof request.includeHealth === 'boolean'
+                    ? request.includeHealth
+                    : undefined,
+                includeUsage:
+                  typeof request.includeUsage === 'boolean' ? request.includeUsage : undefined,
+              })
+              const report = formatStatusReport(statuses)
+              return {
+                content: [{ type: 'text' as const, text: report }],
+                metadata: { providers: statuses },
+              }
+            },
+          })
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logInfo(`[opencode-litellm] Could not register the status tool: ${message}`)
+      }
     }
 
     void (async () => {
@@ -1716,7 +1986,7 @@ const definition = Plugin.define({
           }
           if (event.type !== 'session.created') continue
           // Retry hook registrations that failed, even when nothing reloads.
-          requestSanitizer.ensure()
+          sessionHooks.ensure()
           void (async () => {
             await reconcileAndReload()
             await refreshProviderSources(context, [...sources.values()], inFlight)
@@ -1738,7 +2008,9 @@ const definition = Plugin.define({
     return async () => {
       controller.abort()
       await providerRegistration.dispose()
-      await requestSanitizer.dispose()
+      await sessionHooks.dispose()
+      await commandRegistration?.dispose()
+      await toolRegistration?.dispose()
       await integrationRegistration?.dispose()
     }
   },
