@@ -367,6 +367,7 @@ try {
           'logResponseCost',
           'statusTool',
           'includeModelHealth',
+          'budgetWarningPercent',
         ]
         assert.deepEqual(
           keys.filter((key) => request.body && Object.hasOwn(request.body, key)),

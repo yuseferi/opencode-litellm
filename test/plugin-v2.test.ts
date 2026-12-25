@@ -4975,7 +4975,13 @@ describe('OpenCode 2 plugin entrypoint', () => {
       }),
     )
 
+    // Two more 429s hit the repeated-rate-limit warning threshold (3 total).
+    await responseHook.callback(responseEvent(429, { 'retry-after': '2' }))
+    await responseHook.callback(responseEvent(429, { 'retry-after': '2' }))
     const output = log.mock.calls.map((args) => args.join(' ')).join('\n')
+    expect(output).toContain(
+      'LiteLLM returned 3 rate-limit/quota responses for provider "litellm"',
+    )
     expect(output).toContain('LiteLLM served a fallback response for "gpt-5"')
     expect(output).toContain('reason=rate_limit:model_per_key')
     expect(output).toContain('call=call-9')
@@ -5175,6 +5181,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         baseURL: `${baseURL}/v1`,
         apiKey: 'example-api-key',
         includeModelHealth: true,
+        budgetWarningPercent: 90,
       },
       headers: {},
     }
@@ -5281,6 +5288,9 @@ describe('OpenCode 2 plugin entrypoint', () => {
       'observed: 1 response, 0 fallbacks, $0.0025 observed cost, last call call-77',
     )
     expect(report).toContain('models: gpt-5: 1 response, $0.0025')
+    expect(report).toContain(
+      'warning: low budget: $8.75 remaining (87.5% of budget, warning threshold 90%)',
+    )
     expect(report).toContain('model health: 1 healthy, 1 unhealthy')
     expect(report).toContain('dep-bad: anthropic/claude, HTTP 401, auth failed for https://upstream/v1')
     expect(report).not.toContain('user:pass')
@@ -5302,6 +5312,9 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(logs).toContain('LiteLLM status:')
     expect(logs).toContain(
       'usage: spend $1.25 / budget $10 (12.5% used, $8.75 remaining); key=ci',
+    )
+    expect(logs).toContain(
+      'warning: low budget: $8.75 remaining (87.5% of budget, warning threshold 90%)',
     )
     expect(synthetic).toHaveBeenCalledWith(
       expect.objectContaining({

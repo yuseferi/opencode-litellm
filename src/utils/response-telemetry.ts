@@ -3,6 +3,7 @@
 // response headers; its Retry-After on 429/503 should drive client retries.
 
 export const MAX_RETRY_AFTER_MS = 60_000
+export const RATE_LIMIT_WARNING_THRESHOLD = 3
 
 export interface LiteLLMResponseTelemetry {
   cost?: number
@@ -25,6 +26,7 @@ export interface RetryAfterHint {
 export interface ModelTelemetryStats {
   responses: number
   fallbacks: number
+  rateLimited: number
   totalCost: number
   lastCallID?: string
   lastModelID?: string
@@ -35,6 +37,7 @@ export interface ModelTelemetryStats {
 export interface ProviderTelemetryStats {
   responses: number
   fallbacks: number
+  rateLimited: number
   totalCost: number
   lastCost?: number
   lastCallID?: string
@@ -52,16 +55,19 @@ export function recordResponseTelemetry(
   telemetry: LiteLLMResponseTelemetry,
   now = Date.now(),
   logicalModelID?: string,
+  httpStatus?: number,
 ): ProviderTelemetryStats {
   let entry = stats.get(providerID)
   if (!entry) {
-    entry = { responses: 0, fallbacks: 0, totalCost: 0, models: {} }
+    entry = { responses: 0, fallbacks: 0, rateLimited: 0, totalCost: 0, models: {} }
     stats.set(providerID, entry)
   }
   const fallback =
     (telemetry.attemptedFallbacks ?? 0) > 0 || telemetry.fallbackReason !== undefined
+  const rateLimited = httpStatus === 429
   entry.responses += 1
   entry.lastResponseAt = now
+  if (rateLimited) entry.rateLimited += 1
   if (telemetry.cost !== undefined) {
     entry.totalCost += telemetry.cost
     entry.lastCost = telemetry.cost
@@ -76,11 +82,12 @@ export function recordResponseTelemetry(
   if (logicalModelID) {
     let model = entry.models[logicalModelID]
     if (!model) {
-      model = { responses: 0, fallbacks: 0, totalCost: 0 }
+      model = { responses: 0, fallbacks: 0, rateLimited: 0, totalCost: 0 }
       entry.models[logicalModelID] = model
     }
     model.responses += 1
     model.lastResponseAt = now
+    if (rateLimited) model.rateLimited += 1
     if (telemetry.cost !== undefined) model.totalCost += telemetry.cost
     if (telemetry.callID !== undefined) model.lastCallID = telemetry.callID
     if (telemetry.modelID !== undefined) model.lastModelID = telemetry.modelID

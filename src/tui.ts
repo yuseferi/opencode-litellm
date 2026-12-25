@@ -7,6 +7,7 @@ import {
   fetchKeyUsage,
   formatStatusReport,
   probeLiteLLMHealth,
+  readBudgetWarningPercent,
   type ProviderStatusSummary,
 } from './utils/litellm-status'
 import { LiteLLMRpc, type LiteLLMRpcClient } from './rpc'
@@ -171,6 +172,7 @@ async function collectStatus(context: TuiContext): Promise<string> {
         usage: usageResult?.usage,
         usageError: usageResult && !usageResult.usage ? usageResult.error : undefined,
         usageStatus: usageResult?.status,
+        budgetWarningPercent: readBudgetWarningPercent(settings),
       }
     }),
   )
