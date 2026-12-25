@@ -37,3 +37,14 @@ jobs:
 
       - name: Verify package contents
         run: npm run verify-package
+
+  repocheck:
+    name: Check workflows & docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check workflows and Markdown links
+        uses: yuseferi/blood-repocheck@ed8755f43b23e8e8fda8842d9f817bd4459ffb6e # v0.1.1
