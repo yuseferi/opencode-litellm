@@ -360,7 +360,14 @@ try {
     })
     check('plugin-only settings are stripped from request bodies', () => {
       for (const request of chatCalls) {
-        const keys = ['routingTags', 'requestMetadata', 'modelByKind', 'logResponseCost', 'statusTool']
+        const keys = [
+          'routingTags',
+          'requestMetadata',
+          'modelByKind',
+          'logResponseCost',
+          'statusTool',
+          'includeModelHealth',
+        ]
         assert.deepEqual(
           keys.filter((key) => request.body && Object.hasOwn(request.body, key)),
           [],

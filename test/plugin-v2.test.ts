@@ -5136,6 +5136,24 @@ describe('OpenCode 2 plugin entrypoint', () => {
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       }
+      if (url.endsWith('/health')) {
+        return new Response(
+          JSON.stringify({
+            healthy_count: 1,
+            unhealthy_count: 1,
+            healthy_endpoints: [{ model: 'gpt-5', model_id: 'dep-ok' }],
+            unhealthy_endpoints: [
+              {
+                model: 'anthropic/claude',
+                model_id: 'dep-bad',
+                error: 'auth failed for https://user:pass@upstream/v1',
+                exception_status: 401,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
       if (url.endsWith('/key/info')) {
         return new Response(
           JSON.stringify({
@@ -5153,7 +5171,11 @@ describe('OpenCode 2 plugin entrypoint', () => {
       name: 'LiteLLM',
       activation: 'enabled',
       package: '@opencode/ai/providers/openai-compatible',
-      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key' },
+      settings: {
+        baseURL: `${baseURL}/v1`,
+        apiKey: 'example-api-key',
+        includeModelHealth: true,
+      },
       headers: {},
     }
     const configuredRecord = {
@@ -5259,12 +5281,15 @@ describe('OpenCode 2 plugin entrypoint', () => {
       'observed: 1 response, 0 fallbacks, $0.0025 observed cost, last call call-77',
     )
     expect(report).toContain('models: gpt-5: 1 response, $0.0025')
+    expect(report).toContain('model health: 1 healthy, 1 unhealthy')
+    expect(report).toContain('dep-bad: anthropic/claude, HTTP 401, auth failed for https://upstream/v1')
+    expect(report).not.toContain('user:pass')
     expect(report).not.toContain('sk-must-not-appear')
 
     // Skipping health/usage makes no network calls and omits both sections.
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length
     const skipped = await statusTool.execute(
-      { includeHealth: false, includeUsage: false },
+      { includeHealth: false, includeUsage: false, includeModelHealth: false },
       {} as never,
     )
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore)

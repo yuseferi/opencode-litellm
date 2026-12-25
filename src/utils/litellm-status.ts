@@ -36,6 +36,26 @@ export interface KeyUsageResult {
   error?: string
 }
 
+export interface ModelHealthEntry {
+  model?: string
+  modelId?: string
+  error?: string
+  exceptionStatus?: number
+}
+
+export interface ModelHealthReport {
+  healthy: ModelHealthEntry[]
+  unhealthy: ModelHealthEntry[]
+  healthyCount: number
+  unhealthyCount: number
+}
+
+export interface ModelHealthResult {
+  health?: ModelHealthReport
+  status?: number
+  error?: string
+}
+
 export interface ProviderStatusSummary {
   id: string
   name: string
@@ -48,6 +68,9 @@ export interface ProviderStatusSummary {
   usage?: KeyUsageInfo
   usageError?: string
   usageStatus?: number
+  modelHealth?: ModelHealthReport
+  modelHealthError?: string
+  modelHealthStatus?: number
   stats?: ProviderTelemetryStats
 }
 
@@ -246,6 +269,85 @@ export async function fetchKeyUsage(
   }
 }
 
+/**
+ * Whether opt-in per-deployment health probing (`GET /health`) is enabled for
+ * this provider/plugin options block. `/health` can send a real test request to
+ * each deployment unless LiteLLM background health checks are on.
+ */
+export function readIncludeModelHealth(options: Record<string, unknown>): boolean {
+  return options.includeModelHealth === true || process.env.LITELLM_INCLUDE_MODEL_HEALTH === 'true'
+}
+
+function parseHealthEntries(value: unknown): ModelHealthEntry[] {
+  if (!Array.isArray(value)) return []
+  const entries: ModelHealthEntry[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const model = readString(item.model)
+    const modelId = readString(item.model_id) ?? readString(item.modelId)
+    const error = readString(item.error)
+    const exceptionStatus = readNumber(item.exception_status) ?? readNumber(item.status)
+    if (!model && !modelId && !error && exceptionStatus === undefined) continue
+    entries.push({
+      ...(model ? { model } : {}),
+      ...(modelId ? { modelId } : {}),
+      ...(error ? { error } : {}),
+      ...(exceptionStatus !== undefined ? { exceptionStatus } : {}),
+    })
+  }
+  return entries
+}
+
+/** Parse LiteLLM `GET /health` deployment health entries. */
+export function parseModelHealth(payload: unknown): ModelHealthReport | undefined {
+  if (!isRecord(payload)) return undefined
+  const hasArrays =
+    Array.isArray(payload.healthy_endpoints) || Array.isArray(payload.unhealthy_endpoints)
+  const hasCounts =
+    readNumber(payload.healthy_count) !== undefined ||
+    readNumber(payload.unhealthy_count) !== undefined
+  if (!hasArrays && !hasCounts) return undefined
+  const healthy = parseHealthEntries(payload.healthy_endpoints)
+  const unhealthy = parseHealthEntries(payload.unhealthy_endpoints)
+  return {
+    healthy,
+    unhealthy,
+    healthyCount: readNumber(payload.healthy_count) ?? healthy.length,
+    unhealthyCount: readNumber(payload.unhealthy_count) ?? unhealthy.length,
+  }
+}
+
+/** Probe per-deployment model health (`GET /health`). Opt-in and potentially slow. */
+export async function fetchModelHealth(
+  baseURL: string,
+  apiKey?: string,
+  customHeaders?: Record<string, string>,
+  timeoutMs: number = DEFAULT_STATUS_TIMEOUT_MS,
+): Promise<ModelHealthResult> {
+  try {
+    const response = await fetch(`${normalizeBaseURL(baseURL)}/health`, {
+      method: 'GET',
+      headers: requestHeaders(apiKey, customHeaders),
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+    })
+    let payload: unknown
+    try {
+      payload = await response.json()
+    } catch {
+      payload = undefined
+    }
+    const health = parseModelHealth(payload)
+    if (!response.ok) {
+      if (health) return { health, status: response.status }
+      return { status: response.status, error: `HTTP ${response.status}` }
+    }
+    if (!health) return { status: response.status, error: 'invalid health response' }
+    return { health, status: response.status }
+  } catch (error) {
+    return { error: errorName(error) }
+  }
+}
+
 function formatUSD(value: number): string {
   if (!Number.isFinite(value)) return `$${value}`
   if (value === 0) return '$0'
@@ -335,6 +437,38 @@ export function redactURL(raw: string): string {
   return out
 }
 
+function formatModelHealthLines(summary: ProviderStatusSummary): string[] {
+  const report = summary.modelHealth
+  if (!report) {
+    if (!summary.modelHealthError) return []
+    const note =
+      summary.modelHealthStatus === 401 ||
+      summary.modelHealthStatus === 403 ||
+      summary.modelHealthStatus === 404
+        ? '; /health may require an admin key'
+        : ''
+    return [`  model health: unavailable (${summary.modelHealthError}${note})`]
+  }
+  const lines = [
+    `  model health: ${report.healthyCount} healthy, ${report.unhealthyCount} unhealthy`,
+  ]
+  for (const entry of report.unhealthy.slice(0, 5)) {
+    const label = entry.modelId ?? entry.model ?? 'unknown'
+    const details = [
+      entry.model && entry.model !== label ? entry.model : undefined,
+      entry.exceptionStatus !== undefined ? `HTTP ${entry.exceptionStatus}` : undefined,
+      entry.error ? redactURLsInText(entry.error).slice(0, 160) : undefined,
+    ]
+      .filter(Boolean)
+      .join(', ')
+    lines.push(`    - ${label}${details ? `: ${details}` : ''}`)
+  }
+  if (report.unhealthy.length > 5) {
+    lines.push(`    - +${report.unhealthy.length - 5} more`)
+  }
+  return lines
+}
+
 /** Render a plain-text status report for commands and tools. */
 export function formatStatusReport(summaries: ProviderStatusSummary[], now = Date.now()): string {
   if (summaries.length === 0) return 'No LiteLLM providers are registered.'
@@ -375,6 +509,7 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
         lines.push(`  models: ${details.join('; ')}`)
       }
     }
+    lines.push(...formatModelHealthLines(summary))
   }
   return lines.join('\n')
 }
