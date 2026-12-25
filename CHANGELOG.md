@@ -1,3 +1,10 @@
+# [2.4.0](https://github.com/yuseferi/opencode-litellm/compare/v2.3.0...v2.4.0) (2026-12-25)
+
+
+### Features
+
+* **status:** add latency and spend insights ([#93](https://github.com/yuseferi/opencode-litellm/issues/93)) ([d4d21de](https://github.com/yuseferi/opencode-litellm/commit/d4d21def59c218eeef2f4d6e918646a086022f7a))
+
 # [2.3.0](https://github.com/yuseferi/opencode-litellm/compare/v2.2.0...v2.3.0) (2026-12-25)
 
 
