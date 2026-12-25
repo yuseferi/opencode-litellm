@@ -70,16 +70,10 @@ describe('OpenCode 2 plugin entrypoint', () => {
     vi.restoreAllMocks()
   })
 
-  it('exports an OpenCode 2 definition and a compatible OpenCode 1 server', async () => {
+  it('exports an OpenCode 2 definition', () => {
     expect(plugin.id).toBe('opencode-litellm')
     expect(plugin.setup).toEqual(expect.any(Function))
-    expect(plugin.server).toEqual(expect.any(Function))
-
-    const legacy = await plugin.server({
-      client: { app: { log: vi.fn(async () => {}) } },
-    } as never)
-    expect(legacy.config).toEqual(expect.any(Function))
-    expect(legacy.event).toEqual(expect.any(Function))
+    expect((plugin as { server?: unknown }).server).toBeUndefined()
   })
 
   it('does nothing when the host context has no provider API', async () => {

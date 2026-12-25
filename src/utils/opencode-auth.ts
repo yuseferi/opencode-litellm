@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { SsoToken } from './sso'
 
 /**
  * Shape of an `api`-type entry in OpenCode's own credential store. OpenCode
@@ -115,57 +114,10 @@ function storedApiKeyFrom(
 }
 
 /**
- * Force the next read to hit disk again. OpenCode 1 rebuilds its plugin
- * instance after a login, and the new instance must see the new credential.
+ * Force the next read to hit disk again (used by tests and connection
+ * changes that happen within one process).
  */
 export function resetOpenCodeAuthCache(): void {
   cachedAuthFile = null
   cachedSyncAuthFile = undefined
-}
-
-/**
- * An OpenCode 1 OAuth entry for a LiteLLM sign-in. OpenCode 1 keeps only these
- * fields and drops the rest the next time it rewrites the file, so the
- * sign-in's metadata travels as JSON in `accountId`.
- */
-export function toOpenCodeOAuthEntry(token: SsoToken): {
-  type: 'oauth'
-  access: string
-  refresh: string
-  expires: number
-  accountId: string
-} {
-  const { access, refresh, expires, metadata } = token
-  return { type: 'oauth', access, refresh, expires, accountId: JSON.stringify(metadata) }
-}
-
-/**
- * The LiteLLM sign-in OpenCode 1 stored for `providerId`, read from disk on
- * every call: the plugin refreshes it in place, and so may another OpenCode
- * process sharing the file.
- */
-export async function getOpenCodeStoredSso(providerId: string): Promise<SsoToken | undefined> {
-  const entry = (await readOpenCodeAuthFile())?.[providerId]
-  if (
-    entry?.type !== 'oauth' ||
-    typeof entry.access !== 'string' ||
-    typeof entry.refresh !== 'string' ||
-    typeof entry.expires !== 'number' ||
-    typeof entry.accountId !== 'string'
-  ) {
-    return undefined
-  }
-  try {
-    const metadata: unknown = JSON.parse(entry.accountId)
-    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined
-    return {
-      access: entry.access,
-      refresh: entry.refresh,
-      expires: entry.expires,
-      metadata: metadata as Record<string, unknown>,
-    }
-  } catch {
-    // Not one of this plugin's sign-ins.
-    return undefined
-  }
 }

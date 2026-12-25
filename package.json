@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-plugin-litellm",
   "version": "1.16.0",
-  "description": "OpenCode 2 CLI and Desktop plugin for LiteLLM proxy support with auto-detection and dynamic model discovery (OpenCode 1 legacy support deprecated)",
+  "description": "OpenCode 2 CLI and Desktop plugin for LiteLLM proxy support with auto-detection and dynamic model discovery",
   "type": "module",
   "main": "./src/index.ts",
   "exports": {
@@ -47,7 +47,6 @@
     "provenance": true
   },
   "dependencies": {
-    "@opencode-ai/plugin": "^1.19.6",
     "@opencode/plugin": "^2.6.7"
   },
   "devDependencies": {

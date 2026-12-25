@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readModelNameTemplate, toConfigModel } from '../src/plugin/index'
+import { readModelNameTemplate, toConfigModel } from '../src/plugin/discovery'
 import type { LiteLLMModel } from '../src/types'
 
 function model(id: string, extra: Partial<LiteLLMModel> = {}): LiteLLMModel {

@@ -1,6 +1,5 @@
 import { Integration, Model, Plugin, Provider } from '@opencode/plugin'
 import type { Context } from '@opencode/plugin/promise/plugin'
-import type { PluginInput } from '@opencode-ai/plugin'
 import {
   discoveryTimeoutMs,
   discoverModels,
@@ -11,8 +10,7 @@ import {
   readModelFilters,
   readModelNameTemplate,
   withTimeout,
-  LiteLLMPlugin,
-} from './index'
+} from './discovery'
 import {
   LITELLM_INTEGRATION_ID,
   connectionApiKey,
@@ -2104,12 +2102,4 @@ const definition = Plugin.define({
   },
 })
 
-export const LiteLLMPluginDefinition = {
-  ...definition,
-  // OpenCode 1.18.29+ accepts object-form plugin exports with a server().
-  async server(input: PluginInput) {
-    return LiteLLMPlugin(input)
-  },
-}
-
-export default LiteLLMPluginDefinition
+export default definition
