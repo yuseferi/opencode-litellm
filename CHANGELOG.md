@@ -1,3 +1,10 @@
+# [2.2.0](https://github.com/yuseferi/opencode-litellm/compare/v2.1.0...v2.2.0) (2026-12-25)
+
+
+### Features
+
+* **status:** warn on low budget and repeat rate limits ([#91](https://github.com/yuseferi/opencode-litellm/issues/91)) ([4c4f2b5](https://github.com/yuseferi/opencode-litellm/commit/4c4f2b509cec41d4a61897a51ecb795588346df1))
+
 # [2.1.0](https://github.com/yuseferi/opencode-litellm/compare/v2.0.0...v2.1.0) (2026-12-25)
 
 
