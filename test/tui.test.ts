@@ -13,11 +13,16 @@ function makeContext(overrides: Record<string, unknown> = {}) {
   const alert = vi.fn(async () => {})
   const toastShow = vi.fn()
   const sessionCommand = vi.fn(async () => {})
+  const activateCredential = vi.fn(async () => {})
+  const select = vi.fn(async () => undefined as string | undefined)
   let factory: (() => { commands: Command[] }) | undefined
   const context = {
     options: {},
     location,
-    client: { session: { command: sessionCommand } },
+    client: {
+      session: { command: sessionCommand },
+      credential: { activate: activateCredential },
+    },
     data: {
       location: {
         default: () => location,
@@ -45,10 +50,14 @@ function makeContext(overrides: Record<string, unknown> = {}) {
           ],
           sync: vi.fn(async () => {}),
         },
+        integration: {
+          list: () => [],
+          sync: vi.fn(async () => {}),
+        },
       },
     },
     ui: {
-      dialog: { alert },
+      dialog: { alert, select },
       toast: { show: toastShow },
       router: { current: () => ({ type: 'session', sessionID: 'ses_1' }) },
     },
@@ -64,6 +73,8 @@ function makeContext(overrides: Record<string, unknown> = {}) {
     alert,
     toastShow,
     sessionCommand,
+    activateCredential,
+    select,
     commands: () => factory!().commands,
   }
 }
@@ -89,6 +100,7 @@ describe('OpenCode TUI plugin', () => {
     expect(list.map((command) => command.id)).toEqual([
       'opencode-litellm.status-panel',
       'opencode-litellm.refresh',
+      'opencode-litellm.switch-gateway',
     ])
     expect(list[0].slash?.name).toBe('litellm-panel')
   })
@@ -192,5 +204,93 @@ describe('OpenCode TUI plugin', () => {
     expect(toastShow).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'Manual refresh: litellm=updated.', variant: 'success' }),
     )
+  })
+
+  it('lists saved LiteLLM connections and switches the active gateway', async () => {
+    const r = makeContext()
+    const raw = r.context as unknown as {
+      data: { location: { integration: { list: () => unknown } } }
+      ui: {
+        dialog: {
+          select: ReturnType<typeof vi.fn>
+        }
+      }
+    }
+    raw.data.location.integration.list = () => [
+      {
+        id: 'litellm',
+        name: 'LiteLLM',
+        connections: [
+          { type: 'credential', id: 'cred-1', label: 'Production', method: 'key' },
+          { type: 'env', name: 'LITELLM_API_KEY' },
+        ],
+      },
+      {
+        id: 'litellm-team',
+        name: 'Team gateway',
+        connections: [
+          { type: 'credential', id: 'cred-2', label: 'Team', method: 'oauth' },
+        ],
+      },
+      {
+        id: 'github',
+        name: 'GitHub',
+        connections: [{ type: 'credential', id: 'gh-1', label: 'GitHub', method: 'oauth' }],
+      },
+    ]
+    raw.ui.dialog.select.mockResolvedValue('cred-2')
+    tuiPlugin.setup(r.context)
+    const switchCommand = r
+      .commands()
+      .find((command) => command.id === 'opencode-litellm.switch-gateway')!
+    await switchCommand.run()
+
+    const options = raw.ui.dialog.select.mock.calls[0][0] as {
+      options: Array<{ title: string; value: string; description?: string }>
+    }
+    expect(options.options.map((option) => option.title)).toEqual(['Production', 'Team'])
+    expect(options.options[1]).toMatchObject({ value: 'cred-2', description: 'litellm-team · oauth' })
+    expect(r.activateCredential).toHaveBeenCalledWith({ credentialID: 'cred-2' })
+    expect(r.toastShow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variant: 'success',
+        message: 'Switched gateway to Team. Models refresh automatically.',
+      }),
+    )
+  })
+
+  it('warns when no saved LiteLLM gateway connections exist', async () => {
+    const r = makeContext()
+    tuiPlugin.setup(r.context)
+    const switchCommand = r
+      .commands()
+      .find((command) => command.id === 'opencode-litellm.switch-gateway')!
+    await switchCommand.run()
+
+    expect(r.select).not.toHaveBeenCalled()
+    expect(r.activateCredential).not.toHaveBeenCalled()
+    expect(r.toastShow).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: 'warning', message: expect.stringContaining('No saved LiteLLM connections') }),
+    )
+  })
+
+  it('does nothing when the gateway picker is cancelled', async () => {
+    const r = makeContext()
+    ;(r.context as unknown as { data: { location: { integration: { list: () => unknown } } } }).data
+      .location.integration.list = () => [
+      {
+        id: 'litellm',
+        name: 'LiteLLM',
+        connections: [{ type: 'credential', id: 'cred-1', label: 'Prod', method: 'key' }],
+      },
+    ]
+    r.select.mockResolvedValue(undefined)
+    tuiPlugin.setup(r.context)
+    const switchCommand = r
+      .commands()
+      .find((command) => command.id === 'opencode-litellm.switch-gateway')!
+    await switchCommand.run()
+    expect(r.activateCredential).not.toHaveBeenCalled()
+    expect(r.toastShow).not.toHaveBeenCalled()
   })
 })
