@@ -5,6 +5,7 @@ import {
   formatStatusReport,
   parseKeyUsage,
   probeLiteLLMHealth,
+  redactURL,
 } from '../src/utils/litellm-status'
 
 describe('LiteLLM status helpers', () => {
@@ -131,6 +132,45 @@ describe('LiteLLM status helpers', () => {
     ])
   })
 
+  it('withholds a sign-in token from a cross-origin models fallback', async () => {
+    const calls: Array<{ url: string; authorization: string | null }> = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      calls.push({ url, authorization: headers.get('authorization') })
+      if (url.endsWith('/health/readiness')) return new Response('not found', { status: 404 })
+      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+    }) as typeof fetch
+
+    const result = await probeLiteLLMHealth(
+      'https://proxy.example/v1',
+      'oauth-token',
+      undefined,
+      { modelsEndpoint: 'https://catalog.example/v1/models' },
+      1000,
+      true,
+    )
+    expect(result).toMatchObject({ healthy: true, status: 200 })
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://proxy.example/health/readiness',
+      'https://catalog.example/v1/models',
+    ])
+    expect(calls[0].authorization).toBe('Bearer oauth-token')
+    expect(calls[1].authorization).toBeNull()
+
+    // Operator-supplied keys are allowed to reach their configured endpoint.
+    calls.length = 0
+    await probeLiteLLMHealth(
+      'https://proxy.example/v1',
+      'operator-key',
+      undefined,
+      { modelsEndpoint: 'https://catalog.example/v1/models' },
+      1000,
+      false,
+    )
+    expect(calls[1].authorization).toBe('Bearer operator-key')
+  })
+
   it('turns network errors into unhealthy results', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new Error('connection refused')
@@ -175,6 +215,16 @@ describe('LiteLLM status helpers', () => {
     globalThis.fetch = vi.fn(async () => new Response('not-json', { status: 200 })) as typeof fetch
     const invalid = await fetchKeyUsage('http://proxy:4000', 'key')
     expect(invalid.error).toBeTruthy()
+  })
+
+  it('redacts URL credentials and sensitive query values for display', () => {
+    expect(redactURL('http://proxy:4000')).toBe('http://proxy:4000')
+    expect(redactURL('https://user:secret@proxy.example/v1')).toBe('https://proxy.example/v1')
+    const redacted = redactURL('https://proxy.example/v1?api_key=abc&team=core&token=xyz#frag')
+    expect(redacted).not.toContain('abc')
+    expect(redacted).not.toContain('xyz')
+    expect(redacted).toContain('team=core')
+    expect(redacted.endsWith('#frag')).toBe(true)
   })
 
   it('formats a full status report', () => {
@@ -239,5 +289,17 @@ describe('LiteLLM status helpers', () => {
     expect(report).toContain('models: 1; source: auto-detected')
     expect(report).toContain('usage: unavailable (HTTP 401)')
     expect(formatStatusReport([])).toBe('No LiteLLM providers are registered.')
+    expect(
+      formatStatusReport([
+        {
+          id: 'secretive',
+          name: 'Secretive',
+          baseURL: 'https://user:pass@proxy.example/v1?api_key=abc',
+          modelCount: 0,
+          modelIds: [],
+          fallbackSource: false,
+        },
+      ]),
+    ).toContain('- secretive (Secretive, https://proxy.example/v1?api_key=%5Bredacted%5D)')
   })
 })

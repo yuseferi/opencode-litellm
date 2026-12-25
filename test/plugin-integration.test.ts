@@ -902,7 +902,7 @@ describe('connect dialog integration', () => {
       mode: 'code',
       url: 'https://llm.example.com/sso/key/generate',
       notice:
-        "The token you paste is sent to your LiteLLM proxy and stored in OpenCode's credential store.",
+        "The pasted token is sent to your LiteLLM proxy; OpenCode stores the generated virtual key when key generation succeeds, or the pasted token otherwise.",
     })
     const credential = await authorization.callback('example-ui-token')
     expect(credential).toEqual({

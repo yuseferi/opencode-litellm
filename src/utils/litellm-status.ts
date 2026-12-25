@@ -2,7 +2,12 @@
 // and the opt-in `litellm_status` tool. Network helpers degrade to structured
 // errors rather than throwing, so a status report always renders.
 
-import { buildAPIURL, normalizeBaseURL, type DiscoveryEndpoints } from './litellm-api'
+import {
+  buildAPIURL,
+  normalizeBaseURL,
+  sameOriginURL,
+  type DiscoveryEndpoints,
+} from './litellm-api'
 import type { ProviderTelemetryStats } from './response-telemetry'
 
 export interface HealthProbeResult {
@@ -99,6 +104,7 @@ export async function probeLiteLLMHealth(
   customHeaders?: Record<string, string>,
   endpoints: DiscoveryEndpoints = {},
   timeoutMs: number = DEFAULT_STATUS_TIMEOUT_MS,
+  signInCredential = false,
 ): Promise<HealthProbeResult> {
   const started = Date.now()
   const headers = requestHeaders(apiKey, customHeaders)
@@ -126,7 +132,15 @@ export async function probeLiteLLMHealth(
       return { healthy: true, status: response.status, latencyMs, db, version }
     }
     if (response.status === 404 || response.status === 405 || response.status === 501) {
-      return probeModels(baseURL, headers, endpoints, started, timeout)
+      return probeModels(
+        baseURL,
+        apiKey,
+        customHeaders,
+        endpoints,
+        started,
+        timeout,
+        signInCredential,
+      )
     }
     let db: string | undefined
     try {
@@ -149,16 +163,25 @@ export async function probeLiteLLMHealth(
 
 async function probeModels(
   baseURL: string,
-  headers: Record<string, string>,
+  apiKey: string | undefined,
+  customHeaders: Record<string, string> | undefined,
   endpoints: DiscoveryEndpoints,
   started: number,
   timeout: number,
+  signInCredential: boolean,
 ): Promise<HealthProbeResult> {
   try {
-    const response = await fetch(buildAPIURL(baseURL, endpoints.modelsEndpoint), {
+    const url = buildAPIURL(baseURL, endpoints.modelsEndpoint)
+    // A sign-in token is bound to the proxy that issued it; never send it to a
+    // cross-origin custom models endpoint. Operator API keys may go anywhere
+    // they configured.
+    const targetKey =
+      signInCredential && !sameOriginURL(url, normalizeBaseURL(baseURL)) ? undefined : apiKey
+    const remaining = Math.max(1, timeout - (Date.now() - started))
+    const response = await fetch(url, {
       method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(timeout),
+      headers: requestHeaders(targetKey, customHeaders),
+      signal: AbortSignal.timeout(remaining),
     })
     return {
       healthy: response.ok,
@@ -278,6 +301,30 @@ function formatUsage(summary: ProviderStatusSummary): string | undefined {
   return parts.length > 0 ? parts.join('; ') : 'no spend data'
 }
 
+const SENSITIVE_QUERY_KEY = /key|token|secret|passw|auth|signature|credential/i
+
+/** Remove URL credentials and redact sensitive query values for display. */
+export function redactURL(raw: string): string {
+  let out = raw.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1')
+  const hashIndex = out.indexOf('#')
+  const hash = hashIndex >= 0 ? out.slice(hashIndex) : ''
+  const withoutHash = hashIndex >= 0 ? out.slice(0, hashIndex) : out
+  const queryIndex = withoutHash.indexOf('?')
+  if (queryIndex >= 0) {
+    const base = withoutHash.slice(0, queryIndex)
+    const params = new URLSearchParams(withoutHash.slice(queryIndex + 1))
+    let changed = false
+    for (const key of [...params.keys()]) {
+      if (SENSITIVE_QUERY_KEY.test(key)) {
+        params.set(key, '[redacted]')
+        changed = true
+      }
+    }
+    if (changed) out = `${base}?${params.toString()}${hash}`
+  }
+  return out
+}
+
 /** Render a plain-text status report for commands and tools. */
 export function formatStatusReport(summaries: ProviderStatusSummary[], now = Date.now()): string {
   if (summaries.length === 0) return 'No LiteLLM providers are registered.'
@@ -289,7 +336,7 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
     }
     details.push(`source: ${summary.fallbackSource ? 'auto-detected' : 'configured'}`)
     lines.push(
-      `- ${summary.id} (${summary.name}, ${summary.baseURL}): ${
+      `- ${summary.id} (${summary.name}, ${redactURL(summary.baseURL)}): ${
         summary.health ? formatHealth(summary.health) : 'health check skipped'
       }`,
     )

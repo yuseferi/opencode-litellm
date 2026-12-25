@@ -120,12 +120,12 @@ async function signInTarget(
 /** A short note the host shows while the user completes a sign-in. */
 function signInNotice(methodID: string, authorization: SsoAuthorization): string {
   if (methodID === OIDC_METHOD_ID) {
-    return "Your identity provider must be trusted by the LiteLLM proxy. The sign-in token is stored in OpenCode's credential store and refreshed automatically."
+    return "Your identity provider must be trusted by the LiteLLM proxy. The sign-in token is stored in OpenCode's credential store; automatic refresh depends on whether your identity provider issued a refresh token, so reconnect if it expires."
   }
   if (authorization.mode === 'code') {
-    return "The token you paste is sent to your LiteLLM proxy and stored in OpenCode's credential store."
+    return "The pasted token is sent to your LiteLLM proxy; OpenCode stores the generated virtual key when key generation succeeds, or the pasted token otherwise."
   }
-  return "The sign-in token is stored in OpenCode's credential store and refreshed automatically."
+  return "The sign-in token is stored in OpenCode's credential store and refreshed automatically when the sign-in provider issued a refresh token; reconnect if it expires."
 }
 
 /** Wraps a sign-in for the host, storing the session as an OAuth credential of `methodID`. */

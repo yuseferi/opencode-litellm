@@ -135,6 +135,22 @@ function parseExistingMetadata(value: string | null): Record<string, unknown> {
 }
 
 /**
+ * HTTP header values are ByteStrings; JSON.stringify leaves non-ASCII
+ * characters intact, so escape them while keeping the JSON decodable back to
+ * the original values.
+ */
+function escapeNonAsciiJson(value: string): string {
+  return value.replace(/[\u007f-\uffff]/g, (char) => {
+    return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+  })
+}
+
+/** Tags are comma-delimited ASCII header tokens; percent-encode each value. */
+function encodeHeaderTag(tag: string): string {
+  return encodeURIComponent(tag)
+}
+
+/**
  * Apply routing tags, metadata and per-kind model aliasing to a request, and
  * remove any plugin-only settings that leaked into its JSON body.
  */
@@ -157,7 +173,9 @@ export async function applyRequestRouting(
     const merged = [...existing]
     for (const template of routing.tags) {
       const tag = renderRoutingTemplate(template, context).trim()
-      if (tag && !merged.includes(tag)) merged.push(tag)
+      if (!tag) continue
+      const encoded = encodeHeaderTag(tag)
+      if (encoded && !merged.includes(encoded)) merged.push(encoded)
     }
     if (merged.length > 0) {
       const value = merged.join(',')
@@ -173,7 +191,7 @@ export async function applyRequestRouting(
     for (const [key, template] of Object.entries(routing.metadata)) {
       metadata[key] = renderRoutingTemplate(template, context)
     }
-    const value = JSON.stringify(metadata)
+    const value = escapeNonAsciiJson(JSON.stringify(metadata))
     if (headers.get('x-litellm-spend-logs-metadata') !== value) {
       headers.set('x-litellm-spend-logs-metadata', value)
       headersChanged = true

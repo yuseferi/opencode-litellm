@@ -17,6 +17,8 @@ export interface LiteLLMResponseTelemetry {
 export interface RetryAfterHint {
   delayMs: number
   expiresAt: number
+  /** HTTP status of the response that supplied the hint. */
+  status: number
 }
 
 /** In-memory response telemetry observed for one provider since startup. */

@@ -81,7 +81,7 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🧩 **Reasoning-effort variants** | When LiteLLM reports per-model effort support (`supports_low_reasoning_effort`, …), the plugin surfaces each level as a picker variant automatically. |
 | 🧭 **Responses-API routing** | Models LiteLLM reports with `mode: "responses"` are invoked through `/v1/responses` instead of `/v1/chat/completions`, with no extra configuration. OpenCode 2 overrides the runtime package per model; OpenCode 1 gets a `<provider>-responses` sibling. |
 | 🔐 **Auth-aware** | Honours `providers.litellm.settings.apiKey`, the OpenCode `/connect` credential — the connection filed for the provider on OpenCode 2, `auth.json` on OpenCode 1 — and `LITELLM_API_KEY` / `LITELLM_MASTER_KEY` on both the V1 server path and the OpenCode 2 plugin host; on OpenCode 2 a **LiteLLM** entry in the connect-provider dialog (key plus optional base URL) connects a gateway entirely from the web UI. A saved credential beats the environment key. |
-| 🪪 **Single sign-on** | Signs in through LiteLLM SSO (CLI-auth PKCE, CLI SSO, or a token pasted from the LiteLLM UI) or directly with an OpenID Connect identity provider, from the connect dialog of OpenCode 1 and 2, their Desktop apps, or `opencode auth login`. The token is refreshed and sent with every request. |
+| 🪪 **Single sign-on** | Signs in through LiteLLM SSO (CLI-auth PKCE, CLI SSO, or a token pasted from the LiteLLM UI) or directly with an OpenID Connect identity provider, from the connect dialog of OpenCode 1 and 2, their Desktop apps, or `opencode auth login`. The token is sent with every request and refreshed automatically when the sign-in provider issued a refresh token; otherwise reconnect when it expires. |
 | 🌐 **Gateway-friendly** | Supports provider `headers` (and the legacy `customHeaders` option) for proxies behind Cloudflare Access or other API gateways. |
 | 🧩 **Splittable catalog** | `includeModels` / `excludeModels` (glob patterns) let one LiteLLM proxy be divided into several OpenCode providers — e.g. by naming prefix — without hand-maintaining a model list. |
 | 🎚️ **Capability overrides** | `modelCapabilities` forces or retracts per-model capability flags (`supports_vision`, `supports_function_calling`, …) when `/v1/model/info` is unavailable or disagrees with your deployment. |
@@ -648,15 +648,15 @@ OpenCode 2 exposes `session.hook` events with the session, agent, model and requ
 }
 ```
 
-- `routingTags` accepts a string array or a comma-separated string and is sent as `x-litellm-tags`. Existing tags from `headers`/`customHeaders` are preserved and merged without duplicates.
-- `requestMetadata` is serialized as `x-litellm-spend-logs-metadata`; existing JSON metadata is merged, with these keys taking precedence.
+- `routingTags` accepts a string array or a comma-separated string and is sent as `x-litellm-tags`. Rendered tags are percent-encoded (`encodeURIComponent`) so non-ASCII or comma-containing values remain valid header values. Existing tags from `headers`/`customHeaders` are preserved and merged without duplicates.
+- `requestMetadata` is serialized as `x-litellm-spend-logs-metadata`; existing JSON metadata is merged, with these keys taking precedence. Non-ASCII characters are `\uXXXX`-escaped in the header and decode back to the original JSON values.
 - Placeholders: `{provider_id}` / `{provider}` (provider id), `{provider_name}`, `{model}` (requested model id), `{agent}`, `{session_id}` and `{kind}`. Missing values expand to an empty string.
 - `modelByKind` rewrites the request body's `model` field for matching request kinds to the given LiteLLM model alias. Leave a kind out to keep the original model. The requested model id in `{model}` stays the original one.
 - `logResponseCost: true` logs LiteLLM's `x-litellm-response-cost` for each response. Proxy-side fallbacks (`x-litellm-attempted-fallbacks` / `x-litellm-fallback-reason`) are always logged, together with `x-litellm-call-id` and `x-litellm-model-id`.
-- On 429/5xx responses carrying `Retry-After`, the plugin remembers the delay and asks OpenCode to retry after that delay (capped at 60 s) through the session `retry` hook. Other decisions are left untouched.
+- On 429/5xx responses carrying `Retry-After`, the plugin remembers the delay (bound to that response's status and request identity) and, when OpenCode already plans to retry the same failure, adjusts the retry delay to it (capped at 60 s) through the session `retry` hook. Explicit host refusals and other decisions are left untouched.
 - Response stats are **local-only**: the plugin reads headers from responses OpenCode already receives, keeps counters in memory (they reset when OpenCode restarts), and writes optional lines to OpenCode's host log. It does not send analytics or telemetry to the plugin authors or any third party — nothing leaves your computer beyond the requests OpenCode already makes to your configured LiteLLM proxy.
 - All four settings are plugin-only and stripped from outgoing request bodies. They apply on OpenCode 2; the OpenCode 1 path ignores them without leaking them into runtime options.
-- `/litellm-refresh` forces discovery for every plugin-owned provider on demand. Results and errors go to the host log, like the background refresh.
+- `/litellm-refresh` forces discovery for every plugin-owned provider on demand and logs a per-provider outcome (`updated`, `unchanged`, `skipped` or `failed`). Results and errors go to the host log, like the background refresh.
 
 ### Health, spend and status (OpenCode 2)
 

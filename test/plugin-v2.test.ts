@@ -33,6 +33,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
   let originalLiteLLMBaseURL: string | undefined
   let originalLiteLLMApiKey: string | undefined
   let originalLiteLLMMasterKey: string | undefined
+  let originalLiteLLMStatusTool: string | undefined
   let cacheDirectory: string
   let homeDirectory: string
 
@@ -42,11 +43,13 @@ describe('OpenCode 2 plugin entrypoint', () => {
     originalLiteLLMBaseURL = process.env.LITELLM_BASE_URL
     originalLiteLLMApiKey = process.env.LITELLM_API_KEY
     originalLiteLLMMasterKey = process.env.LITELLM_MASTER_KEY
+    originalLiteLLMStatusTool = process.env.LITELLM_STATUS_TOOL
     // Scrub ambient credentials so a developer/CI shell can't change what
     // these tests exercise; each test opts into the env vars it needs.
     delete process.env.LITELLM_BASE_URL
     delete process.env.LITELLM_API_KEY
     delete process.env.LITELLM_MASTER_KEY
+    delete process.env.LITELLM_STATUS_TOOL
     // Isolate the box auth store: tests must never read the developer's real
     // credentials, and stored-key fingerprints must be deterministic.
     homeDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-home-'))
@@ -61,6 +64,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     restoreEnv('LITELLM_BASE_URL', originalLiteLLMBaseURL)
     restoreEnv('LITELLM_API_KEY', originalLiteLLMApiKey)
     restoreEnv('LITELLM_MASTER_KEY', originalLiteLLMMasterKey)
+    restoreEnv('LITELLM_STATUS_TOOL', originalLiteLLMStatusTool)
     if (cacheDirectory) rmSync(cacheDirectory, { recursive: true, force: true })
     if (homeDirectory) rmSync(homeDirectory, { recursive: true, force: true })
     vi.restoreAllMocks()
@@ -4989,10 +4993,33 @@ describe('OpenCode 2 plugin entrypoint', () => {
       model: { providerID: 'litellm', id: 'gpt-5' },
       error: { type: 'rate_limit', message: '429', status: 429 },
       attempt: 0,
-      decision: { retry: false } as { retry: false } | { retry: true; delay: number },
+      decision: { retry: true, delay: 500 } as
+        | { retry: false }
+        | { retry: true; delay: number },
     }
     await retryHook.callback(retryEvent)
     expect(retryEvent.decision).toEqual({ retry: true, delay: 2000 })
+
+    // An explicit host refusal is preserved even when a matching hint exists.
+    await responseHook.callback(responseEvent(429, { 'retry-after': '2' }))
+    const refusedRetry = {
+      ...retryEvent,
+      decision: { retry: false } as { retry: false } | { retry: true; delay: number },
+    }
+    await retryHook.callback(refusedRetry)
+    expect(refusedRetry.decision).toEqual({ retry: false })
+
+    // A hint only applies to a failure with the same status.
+    await responseHook.callback(responseEvent(429, { 'retry-after': '2' }))
+    const mismatchRetry = {
+      ...retryEvent,
+      error: { type: 'server_error', message: '503', status: 503 },
+      decision: { retry: true, delay: 500 } as
+        | { retry: false }
+        | { retry: true; delay: number },
+    }
+    await retryHook.callback(mismatchRetry)
+    expect(mismatchRetry.decision).toEqual({ retry: true, delay: 500 })
 
     // A non-retryable status keeps the host's decision, even with a hint.
     await responseHook.callback(responseEvent(503, { 'retry-after': '2' }))
@@ -5071,6 +5098,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
       event: { subscribe: () => (async function* () {})() },
     } as unknown as Context
 
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const cleanup = await plugin.setup(context)
     const refreshCommand = commands.find((command) => command.name === 'litellm-refresh')
     expect(refreshCommand).toBeDefined()
@@ -5083,6 +5111,8 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(reload).toHaveBeenCalled()
     const published = editor.models.set.mock.calls.at(-1)?.[1] as Array<{ id: string }>
     expect(published.map((model) => model.id)).toContain('new-model')
+    const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
+    expect(logs).toContain('Manual refresh: litellm=updated')
 
     await cleanup?.()
     expect(commandDispose).toHaveBeenCalledOnce()
@@ -5257,4 +5287,94 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await quietCleanup?.()
   })
 
+
+
+  it('resolves the active connection credential before status probes', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-status-credential-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44456'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'old-key'), {
+      'gpt-5': { name: 'GPT-5' },
+    })
+    const authorization: string[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      authorization.push(new Headers(init?.headers).get('authorization') ?? '')
+      if (url.endsWith('/health/readiness')) {
+        return new Response(JSON.stringify({ status: 'healthy', db: 'connected' }), {
+          status: 200,
+        })
+      }
+      return new Response(JSON.stringify({ info: { spend: 0 } }), { status: 200 })
+    }) as typeof fetch
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const tools: any[] = []
+    const resolve = vi.fn(async () => ({
+      type: 'key',
+      key: 'old-key',
+      metadata: { baseURL: `${baseURL}/v1` },
+    }))
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.7', channel: 'stable' },
+      options: { statusTool: true },
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      integration: {
+        list: vi.fn(async () => ({ data: [] })),
+        connection: {
+          active: vi.fn(async () => ({ type: 'credential', id: 'conn-1' })),
+          resolve,
+        },
+      },
+      tool: {
+        transform: vi.fn(async (callback: (editor: any) => void) => {
+          callback({ add: (tool: unknown) => tools.push(tool) })
+          return { dispose: vi.fn(async () => {}) }
+        }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const cleanup = await plugin.setup(context)
+    const statusTool = tools.find((tool) => tool.name === 'litellm_status')
+    expect(statusTool).toBeDefined()
+    resolve.mockResolvedValue({
+      type: 'key',
+      key: 'fresh-key',
+      metadata: { baseURL: `${baseURL}/v1` },
+    })
+
+    const result = await statusTool.execute({ provider: 'litellm' }, {} as never)
+    expect(String(result.content)).toContain('healthy')
+    expect(authorization.length).toBeGreaterThanOrEqual(2)
+    expect(authorization.every((value) => value === 'Bearer fresh-key')).toBe(true)
+
+    await cleanup?.()
+  })
 })

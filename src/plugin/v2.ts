@@ -982,19 +982,21 @@ function logInfo(message: string): void {
   console.log(message)
 }
 
+type RefreshOutcome = 'updated' | 'unchanged' | 'skipped' | 'failed'
+
 async function refreshProviderSource(
   context: Context,
   source: ProviderSource,
-  inFlight: Map<string, Promise<void>>,
-): Promise<void> {
+  inFlight: Map<string, Promise<RefreshOutcome>>,
+): Promise<RefreshOutcome> {
   // A credential switch can re-key the source while this refresh awaits, so
   // the refresh keeps the key it started with for its cache and registration.
   const cacheKey = source.cacheKey
   const activeRefresh = inFlight.get(cacheKey)
   if (activeRefresh) {
-    await activeRefresh
-    if (source.refreshRequired) await refreshProviderSource(context, source, inFlight)
-    return
+    const outcome = await activeRefresh
+    if (source.refreshRequired) return refreshProviderSource(context, source, inFlight)
+    return outcome
   }
 
   const savedAt = readModelCacheSavedAt(cacheKey)
@@ -1003,11 +1005,11 @@ async function refreshProviderSource(
     savedAt !== null &&
     Date.now() - savedAt < REFRESH_MIN_INTERVAL_MS
   ) {
-    return
+    return 'skipped'
   }
 
-  let refresh!: Promise<void>
-  refresh = (async () => {
+  let refresh!: Promise<RefreshOutcome>
+  refresh = (async (): Promise<RefreshOutcome> => {
     try {
       // A sign-in's access token rotates; resolving the connection refreshes an
       // expiring one, so discovery does not run with a token that has expired.
@@ -1041,19 +1043,13 @@ async function refreshProviderSource(
         ),
         discoveryTimeoutMs(source.requestTimeoutMs),
       )
-      if (
-        !discovered ||
-        Object.keys(discovered.models).length === 0 ||
-        apiKey !== source.apiKey ||
-        cacheKey !== source.cacheKey
-      ) {
-        return
-      }
+      if (!discovered || Object.keys(discovered.models).length === 0) return 'failed'
+      if (apiKey !== source.apiKey || cacheKey !== source.cacheKey) return 'skipped'
       if (!shouldReplaceModelCache(cacheKey, discovered.partial)) {
         logInfo(
           `[opencode-litellm] Kept the cached model list for provider "${source.id}": the refresh had no model info, so it lacks reasoning efforts and costs.`,
         )
-        return
+        return 'unchanged'
       }
 
       const models = toProviderModels(source.id, discovered.models, {
@@ -1072,7 +1068,7 @@ async function refreshProviderSource(
           discovered.partial,
         )
         source.refreshRequired = false
-        return
+        return 'unchanged'
       }
 
       const previousModels = source.models
@@ -1097,15 +1093,17 @@ async function refreshProviderSource(
       logInfo(
         `[opencode-litellm] Refreshed ${models.length} models for provider "${source.id}"; the provider registry was reloaded.`,
       )
+      return 'updated'
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logInfo(`[opencode-litellm] Background refresh failed for provider "${source.id}": ${message}`)
+      return 'failed'
     } finally {
       if (inFlight.get(cacheKey) === refresh) inFlight.delete(cacheKey)
     }
   })()
   inFlight.set(cacheKey, refresh)
-  await refresh
+  return refresh
 }
 
 async function refreshConnectionCredential(
@@ -1208,13 +1206,15 @@ async function refreshConnectionCredential(
 async function refreshProviderSources(
   context: Context,
   sources: ProviderSource[],
-  inFlight: Map<string, Promise<void>>,
-): Promise<void> {
+  inFlight: Map<string, Promise<RefreshOutcome>>,
+): Promise<Map<string, RefreshOutcome>> {
   // Cache-only sources are provisional: reconcile replaces them with an
   // authoritative source on fresh connection data. Refreshing one before that
   // could adopt a new credential while retaining the old credential's cache
   // key and misfile its inventory under the previous credential.
   const refreshable = sources.filter((source) => !source.cacheOnly)
+  const outcomes = new Map<string, RefreshOutcome>()
+  for (const source of sources) outcomes.set(source.id, 'skipped')
   const pendingCredentialReload = refreshable.filter((source) => source.credentialReloadRequired)
   if (pendingCredentialReload.length > 0) {
     try {
@@ -1223,11 +1223,17 @@ async function refreshProviderSources(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logInfo(`[opencode-litellm] Could not reload providers after a credential switch: ${message}`)
-      return
+      for (const source of refreshable) outcomes.set(source.id, 'failed')
+      return outcomes
     }
   }
 
-  await Promise.all(refreshable.map((source) => refreshProviderSource(context, source, inFlight)))
+  await Promise.all(
+    refreshable.map(async (source) => {
+      outcomes.set(source.id, await refreshProviderSource(context, source, inFlight))
+    }),
+  )
+  return outcomes
 }
 
 /**
@@ -1387,8 +1393,12 @@ function createSessionHooks(
     Promise<Array<{ dispose(): Promise<void> } | undefined> | undefined>
   >()
   const retryHints = new Map<string, RetryAfterHint>()
-  const retryKey = (sessionID: string, providerID: string, modelID: string): string =>
-    `${sessionID}\u0000${providerID}\u0000${modelID}`
+  const retryKey = (
+    sessionID: string,
+    providerID: string,
+    agentID: string,
+    modelID: string,
+  ): string => `${sessionID}\u0000${providerID}\u0000${agentID}\u0000${modelID}`
 
   return {
     ensure() {
@@ -1445,12 +1455,23 @@ function createSessionHooks(
               const telemetry = readResponseTelemetry(event.response.headers)
               recordResponseTelemetry(telemetryStats, source.id, telemetry)
               const modelID = String(event.model.id ?? '')
+              const key = retryKey(
+                String(event.sessionID),
+                source.id,
+                String(event.agent ?? ''),
+                modelID,
+              )
+              // A newer response supersedes any previous hint for this
+              // request identity, so a stale hint can never retry a different
+              // failed request.
+              retryHints.delete(key)
               if (isRetryableStatus(event.response.status)) {
                 const retryAfter = readRetryAfterMs(event.response.headers)
                 if (retryAfter !== undefined) {
                   const delayMs = clampRetryAfterMs(retryAfter)
-                  retryHints.set(retryKey(String(event.sessionID), source.id, modelID), {
+                  retryHints.set(key, {
                     delayMs,
+                    status: event.response.status,
                     // Keep the hint long enough for the host to schedule the
                     // retry even when the header asks for a short delay.
                     expiresAt: Date.now() + Math.max(delayMs, 60_000),
@@ -1485,16 +1506,18 @@ function createSessionHooks(
               const key = retryKey(
                 String(event.sessionID),
                 source.id,
+                String(event.agent ?? ''),
                 String(event.model.id ?? ''),
               )
               const hint = retryHints.get(key)
               if (!hint) return
-              if (hint.expiresAt < Date.now()) {
-                retryHints.delete(key)
-                return
-              }
-              if (!isRetryableStatus(event.error?.status)) return
               retryHints.delete(key)
+              if (hint.expiresAt < Date.now()) return
+              if (!isRetryableStatus(event.error?.status)) return
+              // The hint must belong to this failure and the host must still
+              // consider the request retryable; never flip an explicit refusal.
+              if (event.error.status !== hint.status) return
+              if (!event.decision?.retry) return
               event.decision = { retry: true, delay: hint.delayMs }
             })
 
@@ -1703,7 +1726,7 @@ const definition = Plugin.define({
     sessionHooks.ensure()
 
     const controller = new AbortController()
-    const inFlight = new Map<string, Promise<void>>()
+    const inFlight = new Map<string, Promise<RefreshOutcome>>()
 
     // Reconciliation is kicked off from the event loop, which must not block on
     // discovery. Overlapping triggers are folded into one follow-up pass, so a
@@ -1781,18 +1804,31 @@ const definition = Plugin.define({
       return Promise.all(
         current.map(async (source) => {
           const timeoutMs = Math.min(source.requestTimeoutMs, STATUS_TIMEOUT_MS)
+          // Sign-in tokens rotate; resolve the current connection for the
+          // probe without changing the source's cache identity.
+          let probeKey = source.apiKey
+          if (source.usesConnectionCredential && source.integrationID) {
+            const connected = await readConnectedConfig(context, source.integrationID)
+            if (
+              connected?.apiKey &&
+              (!connected.credentialID || signInReaches(connected.baseURL, source.baseURL))
+            ) {
+              probeKey = connected.apiKey
+            }
+          }
           const [health, usageResult] = await Promise.all([
             includeHealth
               ? probeLiteLLMHealth(
                   source.baseURL,
-                  source.apiKey,
+                  probeKey,
                   source.customHeaders,
                   source.endpoints,
                   timeoutMs,
+                  source.signInCredential,
                 )
               : Promise.resolve(undefined),
             includeUsage
-              ? fetchKeyUsage(source.baseURL, source.apiKey, source.customHeaders, timeoutMs)
+              ? fetchKeyUsage(source.baseURL, probeKey, source.customHeaders, timeoutMs)
               : Promise.resolve(undefined),
           ])
           return {
@@ -1828,10 +1864,15 @@ const definition = Plugin.define({
               await reconcileAndReload()
               const current = [...sources.values()]
               for (const source of current) source.refreshRequired = true
-              await refreshProviderSources(context, current, inFlight)
-              logInfo(
-                `[opencode-litellm] Manual refresh completed for ${current.length} LiteLLM provider(s).`,
-              )
+              const outcomes = await refreshProviderSources(context, current, inFlight)
+              if (current.length === 0) {
+                logInfo('[opencode-litellm] Manual refresh: no LiteLLM providers registered.')
+              } else {
+                const details = current
+                  .map((source) => `${source.id}=${outcomes.get(source.id) ?? 'skipped'}`)
+                  .join(', ')
+                logInfo(`[opencode-litellm] Manual refresh: ${details}.`)
+              }
             },
           })
           editor.add({

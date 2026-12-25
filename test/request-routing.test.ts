@@ -227,4 +227,28 @@ describe('request routing helpers', () => {
     expect(malformedResult.headers.get('x-litellm-tags')).toBe('litellm')
     expect(await malformedResult.text()).toBe('{not-json')
   })
+
+  it('keeps unicode routing values header-safe and losslessly decodable', async () => {
+    const request = new Request('http://proxy/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5' }),
+    })
+    const result = await applyRequestRouting(
+      request,
+      {
+        tags: ['team-{provider_name}', 'emoji-😀'],
+        metadata: { team: '{provider_name}', label: 'café ☕' },
+        modelByKind: {},
+        logResponseCost: false,
+      },
+      { providerName: '团队' },
+    )
+    const tags = result.headers.get('x-litellm-tags')!
+    expect(tags).toMatch(/^[\x20-\x7e]+$/)
+    expect(tags.split(',').map(decodeURIComponent)).toEqual(['team-团队', 'emoji-😀'])
+    const metadata = result.headers.get('x-litellm-spend-logs-metadata')!
+    expect(metadata).toMatch(/^[\x20-\x7e]+$/)
+    expect(JSON.parse(metadata)).toEqual({ team: '团队', label: 'café ☕' })
+  })
 })
