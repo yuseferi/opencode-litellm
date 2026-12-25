@@ -56,6 +56,18 @@ export interface ModelHealthResult {
   error?: string
 }
 
+export interface SpendSummary {
+  totalSpend: number
+  entries: number
+  days: number
+}
+
+export interface SpendResult {
+  spend?: SpendSummary
+  status?: number
+  error?: string
+}
+
 export interface ProviderStatusSummary {
   id: string
   name: string
@@ -71,6 +83,9 @@ export interface ProviderStatusSummary {
   modelHealth?: ModelHealthReport
   modelHealthError?: string
   modelHealthStatus?: number
+  spend?: SpendSummary
+  spendError?: string
+  spendStatus?: number
   budgetWarningPercent?: number
   stats?: ProviderTelemetryStats
 }
@@ -376,6 +391,89 @@ export async function fetchModelHealth(
   }
 }
 
+export const DEFAULT_SPEND_WINDOW_DAYS = 7
+
+export function readIncludeSpend(options: Record<string, unknown>): boolean {
+  return options.includeSpend === true || process.env.LITELLM_INCLUDE_SPEND === 'true'
+}
+
+function sumSpendValue(payload: unknown): { total: number; entries: number } | undefined {
+  if (Array.isArray(payload)) {
+    let total = 0
+    let entries = 0
+    for (const item of payload) {
+      if (!isRecord(item)) continue
+      const value =
+        readNumber(item.spend) ??
+        readNumber(item.total_spend) ??
+        readNumber(item.spend_usd)
+      if (value === undefined) continue
+      total += value
+      entries += 1
+    }
+    return { total, entries }
+  }
+  if (!isRecord(payload)) return undefined
+  if (Array.isArray(payload.data)) {
+    return sumSpendValue(payload.data)
+  }
+  let total = 0
+  let entries = 0
+  for (const value of Object.values(payload)) {
+    if (!isRecord(value)) continue
+    const amount =
+      readNumber(value.spend) ??
+      readNumber(value.total_spend) ??
+      readNumber(value.spend_usd)
+    if (amount === undefined) continue
+    total += amount
+    entries += 1
+  }
+  return entries > 0 ? { total, entries } : undefined
+}
+
+/** Parse the aggregated `GET /spend/logs` response into a simple total. */
+export function parseSpendSummary(
+  payload: unknown,
+  days: number = DEFAULT_SPEND_WINDOW_DAYS,
+): SpendSummary | undefined {
+  const parsed = sumSpendValue(payload)
+  if (!parsed) return undefined
+  return { totalSpend: parsed.total, entries: parsed.entries, days }
+}
+
+function utcDate(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+
+/** Read an opt-in spend overview from LiteLLM's `/spend/logs` endpoint. */
+export async function fetchSpendSummary(
+  baseURL: string,
+  apiKey?: string,
+  customHeaders?: Record<string, string>,
+  timeoutMs: number = DEFAULT_STATUS_TIMEOUT_MS,
+  days: number = DEFAULT_SPEND_WINDOW_DAYS,
+): Promise<SpendResult> {
+  if (!apiKey) return { error: 'no API key available' }
+  const end = new Date()
+  const start = new Date(end.getTime() - Math.max(0, days - 1) * 86_400_000)
+  const url = `${normalizeBaseURL(baseURL)}/spend/logs?start_date=${utcDate(start)}&end_date=${utcDate(end)}&summarize=true`
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: requestHeaders(apiKey, customHeaders),
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+    })
+    if (!response.ok) return { status: response.status, error: `HTTP ${response.status}` }
+    const payload = await response.json()
+    const spend = parseSpendSummary(payload, days)
+    if (!spend) return { status: response.status, error: 'invalid spend response' }
+    return { spend, status: response.status }
+  } catch (error) {
+    return { error: errorName(error) }
+  }
+}
+
 function formatUSD(value: number): string {
   if (!Number.isFinite(value)) return `$${value}`
   if (value === 0) return '$0'
@@ -497,6 +595,13 @@ function formatModelHealthLines(summary: ProviderStatusSummary): string[] {
   return lines
 }
 
+function formatLatency(totalMs: number, samples: number): string | undefined {
+  if (samples <= 0) return undefined
+  const avg = totalMs / samples
+  if (avg >= 1000) return `${(avg / 1000).toFixed(1)}s`
+  return `${Math.round(avg)}ms`
+}
+
 /** Render a plain-text status report for commands and tools. */
 export function formatStatusReport(summaries: ProviderStatusSummary[], now = Date.now()): string {
   if (summaries.length === 0) return 'No LiteLLM providers are registered.'
@@ -517,6 +622,17 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
     if (usage) lines.push(`  usage: ${usage}`)
     const warning = budgetWarning(summary.usage, summary.budgetWarningPercent)
     if (warning) lines.push(`  warning: ${warning}`)
+    if (summary.spend) {
+      lines.push(
+        `  spend: ${formatUSD(summary.spend.totalSpend)} reported over the last ${summary.spend.days} day${summary.spend.days === 1 ? '' : 's'} (${summary.spend.entries} entr${summary.spend.entries === 1 ? 'y' : 'ies'})`,
+      )
+    } else if (summary.spendError) {
+      const note =
+        summary.spendStatus === 401 || summary.spendStatus === 403 || summary.spendStatus === 404
+          ? '; /spend/logs may require an admin key'
+          : ''
+      lines.push(`  spend: unavailable (${summary.spendError}${note})`)
+    }
     if (summary.stats && summary.stats.responses > 0) {
       const stats = summary.stats
       const observed = [
@@ -527,6 +643,8 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
       if ((stats.rateLimited ?? 0) > 0) {
         observed.push(`${stats.rateLimited} rate-limited`)
       }
+      const avgLatency = formatLatency(stats.totalLatencyMs ?? 0, stats.latencySamples ?? 0)
+      if (avgLatency) observed.push(`avg ${avgLatency}`)
       if (stats.lastCallID) observed.push(`last call ${stats.lastCallID}`)
       lines.push(`  observed: ${observed.join(', ')}`)
       const models = Object.entries(stats.models ?? {})
@@ -537,7 +655,9 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
         const details = top.map(([id, model]) => {
           const fallbacks = model.fallbacks > 0 ? `, ${model.fallbacks} fallback${model.fallbacks === 1 ? '' : 's'}` : ''
           const limited = (model.rateLimited ?? 0) > 0 ? `, ${model.rateLimited} rate-limited` : ''
-          return `${id}: ${model.responses} response${model.responses === 1 ? '' : 's'}${fallbacks}${limited}, ${formatUSD(model.totalCost)}`
+          const latency = formatLatency(model.totalLatencyMs ?? 0, model.latencySamples ?? 0)
+          const latencyText = latency ? `, avg ${latency}` : ''
+          return `${id}: ${model.responses} response${model.responses === 1 ? '' : 's'}${fallbacks}${limited}, ${formatUSD(model.totalCost)}${latencyText}`
         })
         if (models.length > top.length) details.push(`+${models.length - top.length} more`)
         lines.push(`  models: ${details.join('; ')}`)

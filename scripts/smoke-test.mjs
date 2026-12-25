@@ -367,6 +367,7 @@ try {
           'logResponseCost',
           'statusTool',
           'includeModelHealth',
+          'includeSpend',
           'budgetWarningPercent',
         ]
         assert.deepEqual(

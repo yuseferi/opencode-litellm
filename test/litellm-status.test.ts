@@ -3,6 +3,9 @@ import {
   budgetWarning,
   readBudgetWarningPercent,
   fetchKeyUsage,
+  fetchSpendSummary,
+  parseSpendSummary,
+  readIncludeSpend,
   fetchModelHealth,
   formatAge,
   formatStatusReport,
@@ -276,9 +279,25 @@ describe('LiteLLM status helpers', () => {
             totalCost: 0.01,
             lastCallID: 'call-77',
             rateLimited: 0,
+            totalLatencyMs: 0,
+            latencySamples: 0,
             models: {
-              'gpt-5': { responses: 2, fallbacks: 1, rateLimited: 0, totalCost: 0.01 },
-              claude: { responses: 1, fallbacks: 0, rateLimited: 0, totalCost: 0.002 },
+              'gpt-5': {
+                responses: 2,
+                fallbacks: 1,
+                rateLimited: 0,
+                totalCost: 0.01,
+                totalLatencyMs: 0,
+                latencySamples: 0,
+              },
+              claude: {
+                responses: 1,
+                fallbacks: 0,
+                rateLimited: 0,
+                totalCost: 0.002,
+                totalLatencyMs: 0,
+                latencySamples: 0,
+              },
             },
           },
         },
@@ -483,19 +502,106 @@ describe('LiteLLM status helpers', () => {
         health: { healthy: true, status: 200, latencyMs: 5 },
         usage: { spend: 9, maxBudget: 10, keyAlias: 'ci' },
         budgetWarningPercent: 20,
+        spend: { totalSpend: 3.5, entries: 2, days: 7 },
         stats: {
           responses: 4,
           fallbacks: 0,
           rateLimited: 2,
           totalCost: 0.01,
+          totalLatencyMs: 400,
+          latencySamples: 2,
           models: {
-            'gpt-5': { responses: 4, fallbacks: 0, rateLimited: 2, totalCost: 0.01 },
+            'gpt-5': {
+              responses: 4,
+              fallbacks: 0,
+              rateLimited: 2,
+              totalCost: 0.01,
+              totalLatencyMs: 400,
+              latencySamples: 2,
+            },
           },
         },
       },
     ])
     expect(report).toContain('warning: low budget: $1 remaining (10.0% of budget, warning threshold 20%)')
-    expect(report).toContain('observed: 4 responses, 0 fallbacks, $0.01 observed cost, 2 rate-limited')
-    expect(report).toContain('models: gpt-5: 4 responses, 2 rate-limited, $0.01')
+    expect(report).toContain('spend: $3.5 reported over the last 7 days (2 entries)')
+    expect(report).toContain(
+      'observed: 4 responses, 0 fallbacks, $0.01 observed cost, 2 rate-limited, avg 200ms',
+    )
+    expect(report).toContain('models: gpt-5: 4 responses, 2 rate-limited, $0.01, avg 200ms')
+  })
+
+  it('parses and fetches opt-in spend summaries from /spend/logs', async () => {
+    expect(readIncludeSpend({})).toBe(false)
+    expect(readIncludeSpend({ includeSpend: true })).toBe(true)
+    process.env.LITELLM_INCLUDE_SPEND = 'true'
+    expect(readIncludeSpend({})).toBe(true)
+    delete process.env.LITELLM_INCLUDE_SPEND
+
+    expect(parseSpendSummary([{ spend: 1.5 }, { spend: 2 }])).toEqual({
+      totalSpend: 3.5,
+      entries: 2,
+      days: 7,
+    })
+    expect(parseSpendSummary({ data: [{ total_spend: 0.5 }] })).toEqual({
+      totalSpend: 0.5,
+      entries: 1,
+      days: 7,
+    })
+    expect(parseSpendSummary({ '2026-01-01': { spend: 1 } })).toEqual({
+      totalSpend: 1,
+      entries: 1,
+      days: 7,
+    })
+    expect(parseSpendSummary({ rows: [] })).toBeUndefined()
+
+    const calls: Array<{ url: string; authorization: string | null }> = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      calls.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get('authorization'),
+      })
+      return new Response(JSON.stringify([{ spend: 1 }, { spend: 2 }]), { status: 200 })
+    }) as typeof fetch
+    const result = await fetchSpendSummary('http://proxy:4000/v1', 'secret-key')
+    expect(result).toEqual({
+      spend: { totalSpend: 3, entries: 2, days: 7 },
+      status: 200,
+    })
+    expect(calls[0].url).toContain('http://proxy:4000/spend/logs?start_date=')
+    expect(calls[0].url).toContain('end_date=')
+    expect(calls[0].url).toContain('summarize=true')
+    expect(calls[0].authorization).toBe('Bearer secret-key')
+
+    expect(await fetchSpendSummary('http://proxy:4000')).toEqual({
+      error: 'no API key available',
+    })
+    globalThis.fetch = vi.fn(async () => new Response('no', { status: 401 })) as typeof fetch
+    expect(await fetchSpendSummary('http://proxy:4000', 'key')).toEqual({
+      status: 401,
+      error: 'HTTP 401',
+    })
+    globalThis.fetch = vi.fn(async () => new Response('{}', { status: 200 })) as typeof fetch
+    expect(await fetchSpendSummary('http://proxy:4000', 'key')).toEqual({
+      status: 200,
+      error: 'invalid spend response',
+    })
+  })
+
+  it('renders spend errors without breaking status output', () => {
+    const report = formatStatusReport([
+      {
+        id: 'litellm',
+        name: 'LiteLLM',
+        baseURL: 'http://proxy:4000',
+        modelCount: 1,
+        modelIds: ['gpt-5'],
+        fallbackSource: false,
+        health: { healthy: true, status: 200, latencyMs: 5 },
+        spendError: 'HTTP 403',
+        spendStatus: 403,
+      },
+    ])
+    expect(report).toContain('spend: unavailable (HTTP 403; /spend/logs may require an admin key)')
   })
 })

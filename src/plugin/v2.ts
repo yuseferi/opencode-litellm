@@ -64,10 +64,12 @@ import {
   budgetWarning,
   fetchKeyUsage,
   fetchModelHealth,
+  fetchSpendSummary,
   formatStatusReport,
   probeLiteLLMHealth,
   readBudgetWarningPercent,
   readIncludeModelHealth,
+  readIncludeSpend,
   type ProviderStatusSummary,
 } from '../utils/litellm-status'
 import { LiteLLMRpc } from '../rpc'
@@ -528,6 +530,7 @@ const PLUGIN_ONLY_SETTINGS = [
   'statusTool',
   'healthyOnly',
   'includeModelHealth',
+  'includeSpend',
   'budgetWarningPercent',
 ]
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
@@ -1400,6 +1403,14 @@ function createSessionHooks(
     Promise<Array<{ dispose(): Promise<void> } | undefined> | undefined>
   >()
   const retryHints = new Map<string, RetryAfterHint>()
+  const requestStarts = new Map<string, number>()
+  const requestKey = (
+    sessionID: string,
+    providerID: string,
+    agentID: string,
+    modelID: string,
+    kind: string,
+  ): string => `${sessionID}\u0000${providerID}\u0000${agentID}\u0000${modelID}\u0000${kind}`
   const retryKey = (
     sessionID: string,
     providerID: string,
@@ -1453,6 +1464,16 @@ function createSessionHooks(
                   },
                   PLUGIN_ONLY_SETTINGS,
                 )
+                requestStarts.set(
+                  requestKey(
+                    String(event.sessionID ?? ''),
+                    source.id,
+                    String(event.agent ?? ''),
+                    String(event.model.id ?? ''),
+                    String(event.kind ?? ''),
+                  ),
+                  Date.now(),
+                )
               },
               { providerID },
             )
@@ -1461,6 +1482,16 @@ function createSessionHooks(
               if (!source) return
               const telemetry = readResponseTelemetry(event.response.headers)
               const modelID = String(event.model.id ?? '')
+              const startKey = requestKey(
+                String(event.sessionID ?? ''),
+                source.id,
+                String(event.agent ?? ''),
+                modelID,
+                String(event.kind ?? ''),
+              )
+              const started = requestStarts.get(startKey)
+              if (started !== undefined) requestStarts.delete(startKey)
+              const latencyMs = started !== undefined ? Math.max(0, Date.now() - started) : undefined
               const stats = recordResponseTelemetry(
                 telemetryStats,
                 source.id,
@@ -1468,6 +1499,7 @@ function createSessionHooks(
                 Date.now(),
                 modelID,
                 event.response.status,
+                latencyMs,
               )
               if (
                 event.response.status === 429 &&
@@ -1569,6 +1601,7 @@ function createSessionHooks(
       const settled = await Promise.all(registrations.values())
       registrations.clear()
       retryHints.clear()
+      requestStarts.clear()
       await Promise.all(
         settled.flatMap((registrationsForProvider) =>
           (registrationsForProvider ?? []).map((registration) => registration?.dispose()),
@@ -1821,6 +1854,7 @@ const definition = Plugin.define({
         includeHealth?: boolean
         includeUsage?: boolean
         includeModelHealth?: boolean
+        includeSpend?: boolean
       } = {},
     ): Promise<ProviderStatusSummary[]> => {
       const current = [...sources.values()].filter(
@@ -1835,6 +1869,10 @@ const definition = Plugin.define({
             options.includeModelHealth !== undefined
               ? options.includeModelHealth
               : readIncludeModelHealth(source.settings)
+          const includeSpend =
+            options.includeSpend !== undefined
+              ? options.includeSpend
+              : readIncludeSpend(source.settings)
           // Sign-in tokens rotate; resolve the current connection for the
           // probe without changing the source's cache identity.
           let probeKey = source.apiKey
@@ -1848,7 +1886,7 @@ const definition = Plugin.define({
             }
           }
           const budgetWarningPercent = readBudgetWarningPercent(source.settings)
-          const [health, usageResult, modelHealthResult] = await Promise.all([
+          const [health, usageResult, modelHealthResult, spendResult] = await Promise.all([
             includeHealth
               ? probeLiteLLMHealth(
                   source.baseURL,
@@ -1868,6 +1906,14 @@ const definition = Plugin.define({
                   probeKey,
                   source.customHeaders,
                   Math.min(source.requestTimeoutMs, 30_000),
+                )
+              : Promise.resolve(undefined),
+            includeSpend
+              ? fetchSpendSummary(
+                  source.baseURL,
+                  probeKey,
+                  source.customHeaders,
+                  Math.min(source.requestTimeoutMs, 10_000),
                 )
               : Promise.resolve(undefined),
           ])
@@ -1891,6 +1937,9 @@ const definition = Plugin.define({
             modelHealthError:
               modelHealthResult && !modelHealthResult.health ? modelHealthResult.error : undefined,
             modelHealthStatus: modelHealthResult?.status,
+            spend: spendResult?.spend,
+            spendError: spendResult && !spendResult.spend ? spendResult.error : undefined,
+            spendStatus: spendResult?.status,
             budgetWarningPercent,
             stats: telemetryStats.get(source.id),
           }
@@ -1977,6 +2026,8 @@ const definition = Plugin.define({
                 typeof request.includeModelHealth === 'boolean'
                   ? request.includeModelHealth
                   : undefined,
+              includeSpend:
+                typeof request.includeSpend === 'boolean' ? request.includeSpend : undefined,
             })
             return { report: formatStatusReport(statuses) }
           },
@@ -2024,6 +2075,10 @@ const definition = Plugin.define({
                   description:
                     'Query per-deployment health from /health (opt-in; may send real test requests).',
                 },
+                includeSpend: {
+                  type: 'boolean',
+                  description: 'Read reported spend over the last 7 days from /spend/logs (opt-in).',
+                },
               },
               additionalProperties: false,
             },
@@ -2047,6 +2102,8 @@ const definition = Plugin.define({
                   typeof request.includeModelHealth === 'boolean'
                     ? request.includeModelHealth
                     : undefined,
+                includeSpend:
+                  typeof request.includeSpend === 'boolean' ? request.includeSpend : undefined,
               })
               const report = formatStatusReport(statuses)
               return { content: report }

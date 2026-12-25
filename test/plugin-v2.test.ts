@@ -5169,6 +5169,9 @@ describe('OpenCode 2 plugin entrypoint', () => {
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       }
+      if (url.includes('/spend/logs')) {
+        return new Response(JSON.stringify([{ spend: 1 }, { spend: 2 }]), { status: 200 })
+      }
       return new Response(`unexpected ${url}`, { status: 500 })
     }) as typeof fetch
 
@@ -5181,6 +5184,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         baseURL: `${baseURL}/v1`,
         apiKey: 'example-api-key',
         includeModelHealth: true,
+        includeSpend: true,
         budgetWarningPercent: 90,
       },
       headers: {},
@@ -5253,7 +5257,16 @@ describe('OpenCode 2 plugin entrypoint', () => {
     const statusCommand = commands.find((command) => command.name === 'litellm-status')
     expect(statusCommand).toBeDefined()
 
-    // Record one response through the telemetry hook so the report includes it.
+    // Record one request/response through the hooks so the report includes it.
+    const requestHook = hooks.find((hook) => hook.name === 'http.request')!
+    await requestHook.callback({
+      sessionID: 'ses_status',
+      agent: 'build',
+      kind: 'primary',
+      model: { providerID: 'litellm', id: 'gpt-5' },
+      request: new Request(`${baseURL}/v1/chat/completions`, { method: 'POST' }),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 5))
     const responseHook = hooks.find((hook) => hook.name === 'http.response')!
     await responseHook.callback({
       sessionID: 'ses_status',
@@ -5284,22 +5297,29 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(report).toContain(
       'usage: spend $1.25 / budget $10 (12.5% used, $8.75 remaining); key=ci',
     )
-    expect(report).toContain(
-      'observed: 1 response, 0 fallbacks, $0.0025 observed cost, last call call-77',
+    expect(report).toMatch(
+      /observed: 1 response, 0 fallbacks, \$0\.0025 observed cost, avg \d+ms, last call call-77/,
     )
-    expect(report).toContain('models: gpt-5: 1 response, $0.0025')
+    expect(report).toMatch(/models: gpt-5: 1 response, \$0\.0025, avg \d+ms/)
     expect(report).toContain(
       'warning: low budget: $8.75 remaining (87.5% of budget, warning threshold 90%)',
     )
+    expect(report).toContain('spend: $3 reported over the last 7 days (2 entries)')
     expect(report).toContain('model health: 1 healthy, 1 unhealthy')
     expect(report).toContain('dep-bad: anthropic/claude, HTTP 401, auth failed for https://upstream/v1')
+    expect(report).toMatch(/avg \d+ms/)
     expect(report).not.toContain('user:pass')
     expect(report).not.toContain('sk-must-not-appear')
 
     // Skipping health/usage makes no network calls and omits both sections.
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length
     const skipped = await statusTool.execute(
-      { includeHealth: false, includeUsage: false, includeModelHealth: false },
+      {
+        includeHealth: false,
+        includeUsage: false,
+        includeModelHealth: false,
+        includeSpend: false,
+      },
       {} as never,
     )
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore)
