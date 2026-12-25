@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  budgetWarning,
+  readBudgetWarningPercent,
   fetchKeyUsage,
   fetchModelHealth,
   formatAge,
@@ -273,9 +275,10 @@ describe('LiteLLM status helpers', () => {
             fallbacks: 1,
             totalCost: 0.01,
             lastCallID: 'call-77',
+            rateLimited: 0,
             models: {
-              'gpt-5': { responses: 2, fallbacks: 1, totalCost: 0.01 },
-              claude: { responses: 1, fallbacks: 0, totalCost: 0.002 },
+              'gpt-5': { responses: 2, fallbacks: 1, rateLimited: 0, totalCost: 0.01 },
+              claude: { responses: 1, fallbacks: 0, rateLimited: 0, totalCost: 0.002 },
             },
           },
         },
@@ -449,5 +452,50 @@ describe('LiteLLM status helpers', () => {
     expect(report).not.toContain('user:pass')
     expect(report).not.toContain('api_key=abc')
     expect(report).toContain('model health: unavailable (HTTP 403; /health may require an admin key)')
+  })
+
+  it('computes configurable low-budget warnings', () => {
+    expect(readBudgetWarningPercent({})).toBe(20)
+    expect(readBudgetWarningPercent({ budgetWarningPercent: 0 })).toBe(0)
+    expect(readBudgetWarningPercent({ budgetWarningPercent: '35' })).toBe(35)
+    expect(readBudgetWarningPercent({ budgetWarningPercent: 150 })).toBe(20)
+    process.env.LITELLM_BUDGET_WARNING_PERCENT = '40'
+    expect(readBudgetWarningPercent({})).toBe(40)
+    delete process.env.LITELLM_BUDGET_WARNING_PERCENT
+
+    expect(budgetWarning({ spend: 1.25, maxBudget: 10 }, 20)).toBeUndefined()
+    expect(budgetWarning({ spend: 9, maxBudget: 10 }, 20)).toBe(
+      'low budget: $1 remaining (10.0% of budget, warning threshold 20%)',
+    )
+    expect(budgetWarning({ spend: 9, maxBudget: 10 }, 0)).toBeUndefined()
+    expect(budgetWarning({ spend: 9 }, 20)).toBeUndefined()
+  })
+
+  it('renders low-budget warnings and rate-limit counts', () => {
+    const report = formatStatusReport([
+      {
+        id: 'litellm',
+        name: 'LiteLLM',
+        baseURL: 'http://proxy:4000',
+        modelCount: 1,
+        modelIds: ['gpt-5'],
+        fallbackSource: false,
+        health: { healthy: true, status: 200, latencyMs: 5 },
+        usage: { spend: 9, maxBudget: 10, keyAlias: 'ci' },
+        budgetWarningPercent: 20,
+        stats: {
+          responses: 4,
+          fallbacks: 0,
+          rateLimited: 2,
+          totalCost: 0.01,
+          models: {
+            'gpt-5': { responses: 4, fallbacks: 0, rateLimited: 2, totalCost: 0.01 },
+          },
+        },
+      },
+    ])
+    expect(report).toContain('warning: low budget: $1 remaining (10.0% of budget, warning threshold 20%)')
+    expect(report).toContain('observed: 4 responses, 0 fallbacks, $0.01 observed cost, 2 rate-limited')
+    expect(report).toContain('models: gpt-5: 4 responses, 2 rate-limited, $0.01')
   })
 })

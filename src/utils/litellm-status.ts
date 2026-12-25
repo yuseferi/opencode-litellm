@@ -71,6 +71,7 @@ export interface ProviderStatusSummary {
   modelHealth?: ModelHealthReport
   modelHealthError?: string
   modelHealthStatus?: number
+  budgetWarningPercent?: number
   stats?: ProviderTelemetryStats
 }
 
@@ -276,6 +277,33 @@ export async function fetchKeyUsage(
  */
 export function readIncludeModelHealth(options: Record<string, unknown>): boolean {
   return options.includeModelHealth === true || process.env.LITELLM_INCLUDE_MODEL_HEALTH === 'true'
+}
+
+export const DEFAULT_BUDGET_WARNING_PERCENT = 20
+
+/** Read the remaining-budget warning threshold (0 disables; 1-100 percent). */
+export function readBudgetWarningPercent(options: Record<string, unknown>): number {
+  const raw = options.budgetWarningPercent ?? process.env.LITELLM_BUDGET_WARNING_PERCENT
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_BUDGET_WARNING_PERCENT
+  const parsed = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    return DEFAULT_BUDGET_WARNING_PERCENT
+  }
+  return parsed
+}
+
+/** Format a low-budget warning when remaining budget is at or below the threshold. */
+export function budgetWarning(
+  usage: KeyUsageInfo | undefined,
+  threshold: number | undefined,
+): string | undefined {
+  if (!usage || threshold === undefined || threshold <= 0) return undefined
+  if (usage.maxBudget === undefined || usage.maxBudget <= 0) return undefined
+  const spend = Math.max(0, usage.spend ?? 0)
+  const remaining = Math.max(0, usage.maxBudget - spend)
+  const percentRemaining = (remaining / usage.maxBudget) * 100
+  if (percentRemaining > threshold) return undefined
+  return `low budget: ${formatUSD(remaining)} remaining (${percentRemaining.toFixed(1)}% of budget, warning threshold ${threshold}%)`
 }
 
 function parseHealthEntries(value: unknown): ModelHealthEntry[] {
@@ -487,6 +515,8 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
     lines.push(`  ${details.join('; ')}`)
     const usage = formatUsage(summary)
     if (usage) lines.push(`  usage: ${usage}`)
+    const warning = budgetWarning(summary.usage, summary.budgetWarningPercent)
+    if (warning) lines.push(`  warning: ${warning}`)
     if (summary.stats && summary.stats.responses > 0) {
       const stats = summary.stats
       const observed = [
@@ -494,6 +524,9 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
         `${stats.fallbacks} fallback${stats.fallbacks === 1 ? '' : 's'}`,
         `${formatUSD(stats.totalCost)} observed cost`,
       ]
+      if ((stats.rateLimited ?? 0) > 0) {
+        observed.push(`${stats.rateLimited} rate-limited`)
+      }
       if (stats.lastCallID) observed.push(`last call ${stats.lastCallID}`)
       lines.push(`  observed: ${observed.join(', ')}`)
       const models = Object.entries(stats.models ?? {})
@@ -503,7 +536,8 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
           .slice(0, 5)
         const details = top.map(([id, model]) => {
           const fallbacks = model.fallbacks > 0 ? `, ${model.fallbacks} fallback${model.fallbacks === 1 ? '' : 's'}` : ''
-          return `${id}: ${model.responses} response${model.responses === 1 ? '' : 's'}${fallbacks}, ${formatUSD(model.totalCost)}`
+          const limited = (model.rateLimited ?? 0) > 0 ? `, ${model.rateLimited} rate-limited` : ''
+          return `${id}: ${model.responses} response${model.responses === 1 ? '' : 's'}${fallbacks}${limited}, ${formatUSD(model.totalCost)}`
         })
         if (models.length > top.length) details.push(`+${models.length - top.length} more`)
         lines.push(`  models: ${details.join('; ')}`)

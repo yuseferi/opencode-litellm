@@ -51,6 +51,7 @@ import {
   type RequestRoutingConfig,
 } from '../utils/request-routing'
 import {
+  RATE_LIMIT_WARNING_THRESHOLD,
   clampRetryAfterMs,
   isRetryableStatus,
   readResponseTelemetry,
@@ -60,10 +61,12 @@ import {
   type RetryAfterHint,
 } from '../utils/response-telemetry'
 import {
+  budgetWarning,
   fetchKeyUsage,
   fetchModelHealth,
   formatStatusReport,
   probeLiteLLMHealth,
+  readBudgetWarningPercent,
   readIncludeModelHealth,
   type ProviderStatusSummary,
 } from '../utils/litellm-status'
@@ -525,6 +528,7 @@ const PLUGIN_ONLY_SETTINGS = [
   'statusTool',
   'healthyOnly',
   'includeModelHealth',
+  'budgetWarningPercent',
 ]
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
@@ -1457,7 +1461,22 @@ function createSessionHooks(
               if (!source) return
               const telemetry = readResponseTelemetry(event.response.headers)
               const modelID = String(event.model.id ?? '')
-              recordResponseTelemetry(telemetryStats, source.id, telemetry, Date.now(), modelID)
+              const stats = recordResponseTelemetry(
+                telemetryStats,
+                source.id,
+                telemetry,
+                Date.now(),
+                modelID,
+                event.response.status,
+              )
+              if (
+                event.response.status === 429 &&
+                stats.rateLimited === RATE_LIMIT_WARNING_THRESHOLD
+              ) {
+                logInfo(
+                  `[opencode-litellm] LiteLLM returned ${stats.rateLimited} rate-limit/quota responses for provider "${source.id}"; check the key budget or proxy limits.`,
+                )
+              }
               const key = retryKey(
                 String(event.sessionID),
                 source.id,
@@ -1828,6 +1847,7 @@ const definition = Plugin.define({
               probeKey = connected.apiKey
             }
           }
+          const budgetWarningPercent = readBudgetWarningPercent(source.settings)
           const [health, usageResult, modelHealthResult] = await Promise.all([
             includeHealth
               ? probeLiteLLMHealth(
@@ -1851,6 +1871,10 @@ const definition = Plugin.define({
                 )
               : Promise.resolve(undefined),
           ])
+          const lowBudget = budgetWarning(usageResult?.usage, budgetWarningPercent)
+          if (lowBudget) {
+            logInfo(`[opencode-litellm] Provider "${source.id}": ${lowBudget}.`)
+          }
           return {
             id: source.id,
             name: source.name,
@@ -1867,6 +1891,7 @@ const definition = Plugin.define({
             modelHealthError:
               modelHealthResult && !modelHealthResult.health ? modelHealthResult.error : undefined,
             modelHealthStatus: modelHealthResult?.status,
+            budgetWarningPercent,
             stats: telemetryStats.get(source.id),
           }
         }),
