@@ -100,6 +100,8 @@ describe('LiteLLM response telemetry', () => {
       fallbacks: 1,
       rateLimited: 0,
       totalCost: 0.003,
+      totalLatencyMs: 0,
+      latencySamples: 0,
       lastCost: 0.002,
       lastCallID: 'call-1',
       lastModelID: 'dep-1',
@@ -112,23 +114,37 @@ describe('LiteLLM response telemetry', () => {
           fallbacks: 1,
           rateLimited: 0,
           totalCost: 0.003,
+          totalLatencyMs: 0,
+          latencySamples: 0,
           lastCallID: 'call-1',
           lastModelID: 'dep-1',
           lastResponseAt: 2000,
         },
-        claude: { responses: 1, fallbacks: 0, rateLimited: 0, totalCost: 0, lastResponseAt: 3000 },
+        claude: {
+          responses: 1,
+          fallbacks: 0,
+          rateLimited: 0,
+          totalCost: 0,
+          totalLatencyMs: 0,
+          latencySamples: 0,
+          lastResponseAt: 3000,
+        },
       },
     })
   })
 
   it('counts HTTP 429 rate-limit responses per provider and model', () => {
     const stats = new Map<string, ProviderTelemetryStats>()
-    recordResponseTelemetry(stats, 'litellm', {}, 1000, 'gpt-5', 429)
-    recordResponseTelemetry(stats, 'litellm', {}, 2000, 'gpt-5', 200)
-    recordResponseTelemetry(stats, 'litellm', {}, 3000, 'gpt-5', 429)
+    recordResponseTelemetry(stats, 'litellm', {}, 1000, 'gpt-5', 429, 100)
+    recordResponseTelemetry(stats, 'litellm', {}, 2000, 'gpt-5', 200, 300)
+    recordResponseTelemetry(stats, 'litellm', {}, 3000, 'gpt-5', 429, 200)
     const entry = stats.get('litellm')!
     expect(entry.responses).toBe(3)
     expect(entry.rateLimited).toBe(2)
     expect(entry.models['gpt-5'].rateLimited).toBe(2)
+    expect(entry.totalLatencyMs).toBe(600)
+    expect(entry.latencySamples).toBe(3)
+    expect(entry.models['gpt-5'].totalLatencyMs).toBe(600)
+    expect(entry.models['gpt-5'].latencySamples).toBe(3)
   })
 })

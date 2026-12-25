@@ -28,6 +28,8 @@ export interface ModelTelemetryStats {
   fallbacks: number
   rateLimited: number
   totalCost: number
+  totalLatencyMs: number
+  latencySamples: number
   lastCallID?: string
   lastModelID?: string
   lastResponseAt?: number
@@ -39,6 +41,8 @@ export interface ProviderTelemetryStats {
   fallbacks: number
   rateLimited: number
   totalCost: number
+  totalLatencyMs: number
+  latencySamples: number
   lastCost?: number
   lastCallID?: string
   lastModelID?: string
@@ -56,10 +60,19 @@ export function recordResponseTelemetry(
   now = Date.now(),
   logicalModelID?: string,
   httpStatus?: number,
+  latencyMs?: number,
 ): ProviderTelemetryStats {
   let entry = stats.get(providerID)
   if (!entry) {
-    entry = { responses: 0, fallbacks: 0, rateLimited: 0, totalCost: 0, models: {} }
+    entry = {
+      responses: 0,
+      fallbacks: 0,
+      rateLimited: 0,
+      totalCost: 0,
+      totalLatencyMs: 0,
+      latencySamples: 0,
+      models: {},
+    }
     stats.set(providerID, entry)
   }
   const fallback =
@@ -68,6 +81,10 @@ export function recordResponseTelemetry(
   entry.responses += 1
   entry.lastResponseAt = now
   if (rateLimited) entry.rateLimited += 1
+  if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs >= 0) {
+    entry.totalLatencyMs += latencyMs
+    entry.latencySamples += 1
+  }
   if (telemetry.cost !== undefined) {
     entry.totalCost += telemetry.cost
     entry.lastCost = telemetry.cost
@@ -82,12 +99,23 @@ export function recordResponseTelemetry(
   if (logicalModelID) {
     let model = entry.models[logicalModelID]
     if (!model) {
-      model = { responses: 0, fallbacks: 0, rateLimited: 0, totalCost: 0 }
+      model = {
+        responses: 0,
+        fallbacks: 0,
+        rateLimited: 0,
+        totalCost: 0,
+        totalLatencyMs: 0,
+        latencySamples: 0,
+      }
       entry.models[logicalModelID] = model
     }
     model.responses += 1
     model.lastResponseAt = now
     if (rateLimited) model.rateLimited += 1
+    if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs >= 0) {
+      model.totalLatencyMs += latencyMs
+      model.latencySamples += 1
+    }
     if (telemetry.cost !== undefined) model.totalCost += telemetry.cost
     if (telemetry.callID !== undefined) model.lastCallID = telemetry.callID
     if (telemetry.modelID !== undefined) model.lastModelID = telemetry.modelID
