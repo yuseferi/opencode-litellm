@@ -1,3 +1,10 @@
+# [2.1.0](https://github.com/yuseferi/opencode-litellm/compare/v2.0.0...v2.1.0) (2026-12-25)
+
+
+### Features
+
+* **status:** add opt-in per-deployment model health ([#90](https://github.com/yuseferi/opencode-litellm/issues/90)) ([79e489c](https://github.com/yuseferi/opencode-litellm/commit/79e489cbd0f12b3470c2532e97792655a61410c9))
+
 # [2.0.0](https://github.com/yuseferi/opencode-litellm/compare/v1.16.0...v2.0.0) (2026-12-25)
 
 
