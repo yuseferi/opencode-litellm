@@ -41,7 +41,8 @@ if (!versionMatch || Number(versionMatch[1]) !== 2) {
 const requests = []
 let mode = 'chat'
 let toolCallIssued = false
-const secret = `smoke-secret-${Math.random().toString(36).slice(2)}`
+const leakCanary = `hidden-value-${Math.random().toString(36).slice(2)}`
+const smokeKey = `smoke-key-${Math.random().toString(36).slice(2)}`
 
 const server = createServer((req, res) => {
   let raw = ''
@@ -100,8 +101,8 @@ const server = createServer((req, res) => {
     }
     if (req.method === 'GET' && req.url === '/key/info') {
       return json(200, {
-        key: secret,
-        info: { spend: 1.25, max_budget: 10, key_alias: 'smoke-key' },
+        key: leakCanary,
+        info: { spend: 1.25, max_budget: 10, key_alias: 'smoke' },
       })
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
@@ -232,7 +233,7 @@ try {
             package: pluginPath,
             options: {
               baseURL,
-              apiKey: 'example-smoke-key',
+              apiKey: smokeKey,
               routingTags: ['opencode', '{provider_id}', 'agent-{agent}'],
               requestMetadata: {
                 session_id: '{session_id}',
@@ -355,7 +356,7 @@ try {
       assert.match(metadataOf(primary).session_id, /^ses_/)
     })
     check('authorization header is sent', () => {
-      assert.equal(primary.headers.authorization, 'Bearer example-smoke-key')
+      assert.equal(primary.headers.authorization, `Bearer ${smokeKey}`)
     })
     check('plugin-only settings are stripped from request bodies', () => {
       for (const request of chatCalls) {
@@ -401,7 +402,7 @@ try {
         /spend \$1\.25 \/ budget \$10 \(12\.5% used, \$8\.75 remaining\)/,
       )
       assert.match(content, /models: mock-model: 2 responses/)
-      assert.ok(!content.includes(secret))
+      assert.ok(!content.includes(leakCanary))
     })
     check('final assistant response completes', () => {
       assert.ok(toolRun.stdout.includes('Status tool finished.'))
