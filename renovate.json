@@ -52,8 +52,8 @@
       "labels": ["dependencies", "major-update"]
     },
     {
-      "description": "Stay on the @opencode-ai/plugin caret range; never bump that one automatically — plugin contract changes need eyes",
-      "matchPackageNames": ["@opencode-ai/plugin"],
+      "description": "Never auto-merge plugin SDK updates; plugin contract changes need eyes",
+      "matchPackageNames": ["@opencode/plugin"],
       "automerge": false,
       "labels": ["dependencies", "needs-review"]
     }
