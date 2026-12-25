@@ -35,10 +35,13 @@ Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and reg
 > The unscoped `opencode-litellm` npm name was already taken by another author.
 
 > **⚠️ OpenCode 1 support is deprecated:** The legacy V1 `server()` entrypoint
-> (OpenCode **1.18.29+**) is deprecated and will be removed in a future major
-> release. It remains available in the 1.x line for existing users, but receives
-> no new features and is not a target for the OpenCode 2 hooks, commands, status
-> tool or TUI panel. New deployments should use OpenCode 2.x.
+> (OpenCode **1.18.29+**) is deprecated and will be removed in the next major
+> release (`2.0`). OpenCode 1 users who still need it should install and pin the
+> 1.x line — for example `opencode-plugin-litellm@1` (or their last known-good
+> 1.x version) — because new releases in 2.x will require OpenCode 2.x. The 1.x
+> line remains available for existing users, but receives no new features and is
+> not a target for the OpenCode 2 hooks, commands, status tool or TUI panel.
+> New deployments should use OpenCode 2.x.
 
 > **✅ OpenCode V2 support:** OpenCode **2.0.14+** uses native
 > `Plugin.define`, provider-registry model discovery, and in-process refresh.
@@ -186,7 +189,7 @@ An explicit `settings.baseURL` in a LiteLLM provider takes precedence over
 
 ### OpenCode 1.18.29+ (deprecated)
 
-> **Deprecated:** OpenCode 1 support is in maintenance-only mode and will be removed in a future major release. Existing installations can keep using the legacy `server()` entrypoint in 1.x, but new features are OpenCode 2 only.
+> **Deprecated:** OpenCode 1 support is in maintenance-only mode and will be removed in the next major release (`2.0`). If you need OpenCode 1, pin the 1.x line (for example `opencode-plugin-litellm@1` or your last known-good 1.x version); 2.x releases will require OpenCode 2.x. Existing installations can keep using the legacy `server()` entrypoint in 1.x, but new features are OpenCode 2 only.
 
 The package also exposes the V1 server entrypoint for older OpenCode 1
 installations. Keep the V1 `plugin` / `provider` configuration shape:
@@ -808,7 +811,7 @@ sequenceDiagram
 | 1.30 – 1.39 | ≥ 2.0.14, or 1.18.29+ (V1 deprecated) | ⚠️ Should work (older `/v1/models` schema) |
 | < 1.30 | any | ❌ Unsupported |
 
-Core discovery and refresh work on OpenCode 2.0.14+; the OpenCode 2 session-hook, command and status-tool features require a host release that provides those plugin APIs (tested with OpenCode 2.6.7). OpenCode 1 support is deprecated and will be removed in a future major release.
+Core discovery and refresh work on OpenCode 2.0.14+; the OpenCode 2 session-hook, command and status-tool features require a host release that provides those plugin APIs (tested with OpenCode 2.6.7). OpenCode 1 support is deprecated and will be removed in the next major release (`2.0`); pin `opencode-plugin-litellm@1` if you need it.
 
 ## ❓ FAQ
 
