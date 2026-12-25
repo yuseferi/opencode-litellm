@@ -5119,6 +5119,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
       sessionID: 'ses_refresh',
       text: 'Manual refresh: litellm=updated.',
       description: 'LiteLLM',
+      resume: false,
     })
 
     await cleanup?.()
@@ -5180,6 +5181,8 @@ describe('OpenCode 2 plugin entrypoint', () => {
     const toolDispose = vi.fn(async () => {})
     const commandDispose = vi.fn(async () => {})
     const synthetic = vi.fn(async () => ({}))
+    const rpcHandlers: Record<string, any> = {}
+    const rpcDispose = vi.fn(async () => {})
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const context = {
       app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
@@ -5209,6 +5212,12 @@ describe('OpenCode 2 plugin entrypoint', () => {
         transform: vi.fn(async (callback: (editor: any) => void) => {
           callback({ add: (command: unknown) => commands.push(command) })
           return { dispose: commandDispose }
+        }),
+      },
+      rpc: {
+        register: vi.fn(async (_definition: unknown, handlers: Record<string, any>) => {
+          Object.assign(rpcHandlers, handlers)
+          return { dispose: rpcDispose }
         }),
       },
       event: { subscribe: () => (async function* () {})() },
@@ -5279,13 +5288,19 @@ describe('OpenCode 2 plugin entrypoint', () => {
       expect.objectContaining({
         sessionID: 'ses_status',
         description: 'LiteLLM',
+        resume: false,
         text: expect.stringContaining('LiteLLM status:'),
       }),
     )
 
+    const rpcReport = await rpcHandlers.status({ provider: 'litellm' })
+    expect(rpcReport.report).toContain('LiteLLM status:')
+    expect(rpcReport.report).toContain('usage: spend $1.25 / budget $10')
+
     await cleanup?.()
     expect(toolDispose).toHaveBeenCalledOnce()
     expect(commandDispose).toHaveBeenCalledOnce()
+    expect(rpcDispose).toHaveBeenCalledOnce()
 
     // The status tool stays off without the opt-in option.
     const toolTransform = vi.fn(async () => ({ dispose: vi.fn(async () => {}) }))

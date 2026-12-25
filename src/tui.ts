@@ -9,6 +9,7 @@ import {
   probeLiteLLMHealth,
   type ProviderStatusSummary,
 } from './utils/litellm-status'
+import { LiteLLMRpc, type LiteLLMRpcClient } from './rpc'
 
 interface TuiProviderInfo {
   readonly id: string
@@ -39,6 +40,7 @@ interface TuiContext {
         readonly text: string
       }) => Promise<void>
     }
+    readonly rpc?: (definition: typeof LiteLLMRpc) => LiteLLMRpcClient
   }
   readonly data: {
     readonly location: {
@@ -136,12 +138,15 @@ async function collectStatus(context: TuiContext): Promise<string> {
       const settings = provider.settings ?? {}
       const rawBaseURL = readString(settings.baseURL) ?? readString(options.baseURL)
       const configured = rawBaseURL ? normalizeBaseURL(rawBaseURL) : undefined
+      const connectionManaged =
+        typeof provider.integrationID === 'string' && provider.integrationID.length > 0
       const apiKey =
         readString(settings.apiKey) ??
         readString(options.apiKey) ??
-        process.env.LITELLM_API_KEY ??
-        process.env.LITELLM_MASTER_KEY
-      const customHeaders = readHeaders(provider.headers, settings.customHeaders)
+        (connectionManaged
+          ? undefined
+          : (process.env.LITELLM_API_KEY ?? process.env.LITELLM_MASTER_KEY))
+      const customHeaders = readHeaders(settings.customHeaders, provider.headers)
       const endpoints = readDiscoveryEndpoints(settings)
       const timeoutMs = Math.min(readRequestTimeoutMs(settings), 5000)
       const providerModels = models.filter((model) => model.providerID === provider.id)
@@ -174,6 +179,18 @@ async function collectStatus(context: TuiContext): Promise<string> {
 
 async function showStatus(context: TuiContext): Promise<void> {
   try {
+    // Prefer the server report: it resolves connection-managed credentials,
+    // keeps the same cache identity, and includes in-process telemetry stats.
+    if (typeof context.client.rpc === 'function') {
+      try {
+        const rpc = context.client.rpc(LiteLLMRpc)
+        const { report } = await rpc.status({})
+        await context.ui.dialog.alert({ title: 'LiteLLM status', message: report })
+        return
+      } catch {
+        // Older host or server plugin without RPC: fall back to local probes.
+      }
+    }
     const report = await collectStatus(context)
     await context.ui.dialog.alert({ title: 'LiteLLM status', message: report })
   } catch (error) {
@@ -187,6 +204,20 @@ async function showStatus(context: TuiContext): Promise<void> {
 }
 
 async function refreshModels(context: TuiContext): Promise<void> {
+  if (typeof context.client.rpc === 'function') {
+    try {
+      const rpc = context.client.rpc(LiteLLMRpc)
+      const { text } = await rpc.refresh({})
+      context.ui.toast.show({
+        title: 'LiteLLM',
+        message: text,
+        variant: /failed|skipped/i.test(text) ? 'warning' : 'success',
+      })
+      return
+    } catch {
+      // Fall back to the server command path below.
+    }
+  }
   const route = context.ui.router.current()
   const sessionID = route.type === 'session' ? route.sessionID : undefined
   if (!sessionID) {

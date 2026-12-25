@@ -26,9 +26,11 @@ function makeContext(overrides: Record<string, unknown> = {}) {
             {
               id: 'litellm',
               name: 'LiteLLM',
+              headers: { 'x-gateway': 'provider' },
               settings: {
                 baseURL: 'http://127.0.0.1:44555/v1',
                 apiKey: 'example-key',
+                customHeaders: { 'x-gateway': 'legacy' },
               },
             },
             { id: 'anthropic', name: 'Anthropic', settings: {} },
@@ -97,6 +99,7 @@ describe('OpenCode TUI plugin', () => {
       const url = String(input)
       requests.push(url)
       if (url.endsWith('/health/readiness')) {
+        expect(new Headers(init?.headers).get('x-gateway')).toBe('provider')
         return new Response(
           JSON.stringify({ status: 'healthy', db: 'connected', version: '1.42.0' }),
           { status: 200 },
@@ -164,5 +167,30 @@ describe('OpenCode TUI plugin', () => {
     expect(sessionCommand).not.toHaveBeenCalled()
     expect(localToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'warning' }))
     expect(toastShow).not.toHaveBeenCalled()
+  })
+
+  it('prefers the server RPC report and refresh outcome when available', async () => {
+    const { context, alert, toastShow, commands } = makeContext()
+    const rpcClient = {
+      status: vi.fn(async () => ({ report: 'SERVER STATUS REPORT' })),
+      refresh: vi.fn(async () => ({ text: 'Manual refresh: litellm=updated.' })),
+    }
+    ;(context as unknown as { client: { rpc?: unknown } }).client.rpc = vi.fn(() => rpcClient)
+    tuiPlugin.setup(context)
+
+    const status = commands().find((command) => command.id === 'opencode-litellm.status-panel')!
+    await status.run()
+    expect(rpcClient.status).toHaveBeenCalledWith({})
+    expect(alert).toHaveBeenCalledWith({
+      title: 'LiteLLM status',
+      message: 'SERVER STATUS REPORT',
+    })
+
+    const refresh = commands().find((command) => command.id === 'opencode-litellm.refresh')!
+    await refresh.run()
+    expect(rpcClient.refresh).toHaveBeenCalledWith({})
+    expect(toastShow).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Manual refresh: litellm=updated.', variant: 'success' }),
+    )
   })
 })

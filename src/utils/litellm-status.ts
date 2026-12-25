@@ -86,12 +86,16 @@ function requestHeaders(
   return headers
 }
 
+function redactURLsInText(text: string): string {
+  return text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>]+/gi, (url) => redactURL(url))
+}
+
 function errorName(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timeout'
-    return error.message || error.name
+    return redactURLsInText(error.message || error.name)
   }
-  return String(error)
+  return redactURLsInText(String(error))
 }
 
 /**

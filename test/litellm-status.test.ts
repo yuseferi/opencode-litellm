@@ -171,6 +171,19 @@ describe('LiteLLM status helpers', () => {
     expect(calls[1].authorization).toBe('Bearer operator-key')
   })
 
+  it('redacts credentials from probe error messages', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError(
+        'Request cannot be constructed from a URL that includes credentials: https://user:pass@proxy.example/v1',
+      )
+    }) as typeof fetch
+
+    const result = await probeLiteLLMHealth('https://proxy.example/v1')
+    expect(result.healthy).toBe(false)
+    expect(result.error).toContain('https://proxy.example/v1')
+    expect(result.error).not.toContain('user:pass')
+  })
+
   it('turns network errors into unhealthy results', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new Error('connection refused')

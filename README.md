@@ -733,7 +733,7 @@ To give the agent the same report inline, opt into the `litellm_status` tool —
 
 Or set `LITELLM_STATUS_TOOL=true`. The tool accepts optional `provider` (filter by id), `includeHealth`, and `includeUsage` booleans; probes are capped at 5 s each. The status command and tool are OpenCode 2 only; `statusTool` is stripped from provider request settings on both versions.
 
-The package also exports a TUI part for OpenCode CLI: use the command palette **LiteLLM: Show status** (or type `/litellm-panel`) for a modal status dialog, and **LiteLLM: Refresh models** to trigger `/litellm-refresh` in the current session. The server commands post their outcome as a synthetic session message, so `/litellm-status` and `/litellm-refresh` are visible in the TUI, Desktop and web clients rather than only in host logs.
+The package also exports a TUI part for OpenCode CLI: use the command palette **LiteLLM: Show status** (or type `/litellm-panel`) for a modal status dialog, and **LiteLLM: Refresh models** to run a refresh. The TUI plugin calls the server plugin over RPC (`./rpc`) so the dialog uses the authoritative report (connection-managed credentials, cache age and in-process telemetry) and refresh shows the server outcome; if RPC is unavailable it falls back to local provider settings. The server commands also post their outcome as a synthetic session message with `resume: false`, so `/litellm-status` and `/litellm-refresh` are visible in TUI, Desktop and web clients without starting an unsolicited model turn (host-log output is immediate; client delivery may appear at the next turn).
 
 ## 🔧 How it works
 
@@ -958,6 +958,7 @@ src/
 │   ├── sso.ts                  # LiteLLM SSO + OIDC sign-in flows
 │   ├── transport.ts            # Responses-API routing (mode: "responses")
 │   └── opencode-auth.ts        # OpenCode 1 auth-store fallback (legacy auth.json)
+├── rpc.ts                      # shared RPC contract for TUI/server status and refresh
 ├── tui.ts                      # OpenCode TUI status dialog / refresh commands
 └── plugin/
     ├── index.ts                # OpenCode 1 server entry and shared discovery logic
