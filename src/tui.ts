@@ -30,6 +30,25 @@ interface TuiLocation {
   readonly directory?: string
 }
 
+interface TuiConnectionInfo {
+  readonly type: string
+  readonly id?: string
+  readonly label?: string
+  readonly name?: string
+  readonly method?: string
+  readonly status?: {
+    readonly status?: string
+    readonly message?: string
+    readonly url?: string
+  }
+}
+
+interface TuiIntegrationInfo {
+  readonly id: string
+  readonly name: string
+  readonly connections?: readonly TuiConnectionInfo[]
+}
+
 interface TuiContext {
   readonly options?: Readonly<Record<string, unknown>>
   readonly location?: TuiLocation
@@ -42,6 +61,9 @@ interface TuiContext {
       }) => Promise<void>
     }
     readonly rpc?: (definition: typeof LiteLLMRpc) => LiteLLMRpcClient
+    readonly credential?: {
+      readonly activate: (input: { readonly credentialID: string }) => Promise<void>
+    }
   }
   readonly data: {
     readonly location: {
@@ -52,6 +74,10 @@ interface TuiContext {
       }
       readonly model: {
         list(location?: TuiLocation): readonly TuiModelInfo[] | undefined
+        sync(location?: TuiLocation): Promise<void>
+      }
+      readonly integration?: {
+        list(location?: TuiLocation): readonly TuiIntegrationInfo[] | undefined
         sync(location?: TuiLocation): Promise<void>
       }
     }
@@ -66,6 +92,19 @@ interface TuiContext {
     }
     readonly dialog: {
       alert(options: { readonly title: string; readonly message: string }): Promise<void>
+      select?<Value>(options: {
+        readonly title: string
+        readonly placeholder?: string
+        readonly current?: Value
+        readonly options: readonly {
+          readonly title: string
+          readonly value: Value
+          readonly description?: string
+          readonly footer?: string
+          readonly category?: string
+          readonly disabled?: boolean
+        }[]
+      }): Promise<Value | undefined>
     }
     readonly router: {
       current(): { readonly type: string; readonly sessionID?: string }
@@ -251,6 +290,97 @@ async function refreshModels(context: TuiContext): Promise<void> {
   }
 }
 
+function isLiteLLMIntegration(integration: TuiIntegrationInfo): boolean {
+  const id = integration.id.toLowerCase()
+  const name = integration.name.toLowerCase()
+  return (
+    id === 'litellm' ||
+    id.startsWith('litellm-') ||
+    id.startsWith('litellm_') ||
+    name.includes('litellm')
+  )
+}
+
+async function switchGateway(context: TuiContext): Promise<void> {
+  try {
+    const integrationData = context.data.location.integration
+    if (!integrationData) {
+      context.ui.toast.show({
+        title: 'LiteLLM',
+        message: 'Gateway switching is unavailable in this OpenCode host.',
+        variant: 'warning',
+      })
+      return
+    }
+    const location = context.location ?? context.data.location.default()
+    await Promise.allSettled([integrationData.sync(location)])
+    const connections = (integrationData.list(location) ?? [])
+      .filter(isLiteLLMIntegration)
+      .flatMap((integration) =>
+        (integration.connections ?? [])
+          .filter(
+            (connection): connection is TuiConnectionInfo & { readonly id: string } =>
+              connection.type === 'credential' && typeof connection.id === 'string',
+          )
+          .map((connection) => ({
+            integrationID: integration.id,
+            integrationName: integration.name,
+            id: connection.id,
+            label: connection.label ?? connection.name ?? connection.id,
+            method: connection.method,
+            status: connection.status?.status,
+          })),
+      )
+    if (connections.length === 0) {
+      context.ui.toast.show({
+        title: 'LiteLLM',
+        message: 'No saved LiteLLM connections found. Use /connect to add a gateway.',
+        variant: 'warning',
+      })
+      return
+    }
+    if (!context.ui.dialog.select || !context.client.credential?.activate) {
+      context.ui.toast.show({
+        title: 'LiteLLM',
+        message: 'Gateway switching is unavailable in this OpenCode host.',
+        variant: 'warning',
+      })
+      return
+    }
+    const selected = await context.ui.dialog.select({
+      title: 'LiteLLM gateway',
+      placeholder: 'Search saved gateway connections…',
+      options: connections.map((connection) => ({
+        title: connection.label,
+        value: connection.id,
+        description: [
+          connection.integrationID,
+          connection.method,
+          connection.status,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        category: connection.integrationName || connection.integrationID,
+      })),
+    })
+    if (!selected) return
+    await context.client.credential.activate({ credentialID: selected })
+    const chosen = connections.find((connection) => connection.id === selected)
+    context.ui.toast.show({
+      title: 'LiteLLM',
+      message: `Switched gateway to ${chosen?.label ?? selected}. Models refresh automatically.`,
+      variant: 'success',
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    context.ui.toast.show({
+      title: 'LiteLLM',
+      message: `Gateway switch failed: ${message}`,
+      variant: 'error',
+    })
+  }
+}
+
 export const tuiPlugin = {
   id: 'opencode-litellm.tui',
   setup(context: TuiContext): void {
@@ -276,6 +406,16 @@ export const tuiPlugin = {
           palette: true,
           enabled: () => true,
           run: () => refreshModels(context),
+        },
+        {
+          id: 'opencode-litellm.switch-gateway',
+          title: 'LiteLLM: Switch gateway',
+          description: 'Switch the active saved LiteLLM gateway connection',
+          group: 'LiteLLM',
+          palette: true,
+          slash: { name: 'litellm-switch' },
+          enabled: () => true,
+          run: () => switchGateway(context),
         },
       ],
     }))
