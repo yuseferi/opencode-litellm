@@ -6,10 +6,10 @@
 
 # opencode-litellm
 
-**[OpenCode CLI (v1 and v2) and Desktop](https://opencode.ai) + [LiteLLM](https://github.com/BerriAI/litellm) provider with zero configuration.**
+**[OpenCode CLI (v2; V1 deprecated) and Desktop](https://opencode.ai) + [LiteLLM](https://github.com/BerriAI/litellm) provider with zero configuration.**
 
 [![Works with OpenCode](https://img.shields.io/badge/works%20with-OpenCode-7C5CFF?style=flat-square)](https://opencode.ai)
-[![OpenCode V1 + V2](https://img.shields.io/badge/OpenCode%20V1%20%2B%20V2-supported-16A34A?style=flat-square)](https://opencode.ai)
+[![OpenCode V2 supported · V1 deprecated](https://img.shields.io/badge/OpenCode%20V2%20supported%20%C2%B7%20V1%20deprecated-orange?style=flat-square)](https://opencode.ai)
 [![Powered by LiteLLM](https://img.shields.io/badge/powered%20by-LiteLLM-22D3EE?style=flat-square)](https://github.com/BerriAI/litellm)
 
 [![npm version](https://img.shields.io/npm/v/opencode-plugin-litellm.svg?style=flat-square&color=cb3837&logo=npm)](https://www.npmjs.com/package/opencode-plugin-litellm)
@@ -34,13 +34,18 @@ Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and reg
 > **npm package:** `opencode-plugin-litellm` &nbsp;·&nbsp; **GitHub repo:** `yuseferi/opencode-litellm`
 > The unscoped `opencode-litellm` npm name was already taken by another author.
 
-> **✅ OpenCode V1 + V2 support:** OpenCode **2.0.14+** uses native
+> **⚠️ OpenCode 1 support is deprecated:** The legacy V1 `server()` entrypoint
+> (OpenCode **1.18.29+**) is deprecated and will be removed in a future major
+> release. It remains available in the 1.x line for existing users, but receives
+> no new features and is not a target for the OpenCode 2 hooks, commands, status
+> tool or TUI panel. New deployments should use OpenCode 2.x.
+
+> **✅ OpenCode V2 support:** OpenCode **2.0.14+** uses native
 > `Plugin.define`, provider-registry model discovery, and in-process refresh.
 > Session-hook features (`routingTags`, response telemetry, `/litellm-*`
 > commands and the `litellm_status` tool) require a current OpenCode 2.x host
-> with those plugin APIs (tested with **2.6.7**). OpenCode **1.18.29+** uses
-> the legacy `server()` entrypoint. Both versions are supported by this
-> package.
+> with those plugin APIs (tested with **2.6.7**). The OpenCode **1.18.29+**
+> legacy `server()` entrypoint remains for existing V1 users but is deprecated.
 
 ---
 
@@ -48,7 +53,7 @@ Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and reg
 
 Maintaining a `models` block in `opencode.json` for every model your LiteLLM proxy exposes is a chore — every new entry in your `model_list` means a config edit, a restart, and a context-switch.
 
-`opencode-litellm` removes that loop entirely. It queries your LiteLLM proxy during plugin setup and registers discovered models with OpenCode's provider registry. New models are refreshed in-process through the V2 provider API, while V1 keeps its config-hook behavior.
+`opencode-litellm` removes that loop entirely. It queries your LiteLLM proxy during plugin setup and registers discovered models with OpenCode's provider registry. New models are refreshed in-process through the V2 provider API; the deprecated V1 legacy path keeps its config-hook behavior.
 
 ## 🚀 Quickstart
 
@@ -99,14 +104,14 @@ keep your main model and route routine subagent work to lower-cost models alread
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s per probe); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | V1 logs go through OpenCode's log API; V2 logs use the V2 plugin host's console logging. |
 | 🤝 **Non-destructive merge** | Only adds models you don't already have configured. Hand-curated entries are preserved verbatim. |
-| 🔌 **OpenCode V1 + V2** | Supports OpenCode 2's native `Plugin.define`, provider transforms, event subscription, and live model refresh, plus the OpenCode 1.18.29+ legacy `server()` entrypoint. |
+| 🔌 **OpenCode V2 (V1 deprecated)** | Supports OpenCode 2's native `Plugin.define`, provider transforms, event subscription, and live model refresh. The OpenCode 1.18.29+ legacy `server()` entrypoint remains for existing users but is deprecated and will be removed in a future major release. |
 | 🔒 **TypeScript strict** | Strict-mode compiled, fully typed public API. |
 
 ## ⚙️ Configuration
 
-On OpenCode 2, put plugin settings under `providers.<id>.settings` or plugin `options`; on OpenCode 1 they go under `provider.<id>.options`. Most settings work in both locations; OpenCode 2-only features are marked below.
+On OpenCode 2, put plugin settings under `providers.<id>.settings` or plugin `options`; on the deprecated OpenCode 1 path they go under `provider.<id>.options`. OpenCode 2-only features are marked below.
 
-**Jump to:** [Minimal config](#minimal-config-recommended) · [Explicit provider](#explicit-provider-custom-url-or-auth) · [OpenCode 1](#opencode-11829) · [Tuning Engines example](#example-governed-upstream-route-with-tuning-engines) · [Curating models](#overriding-or-curating-individual-models-optional) · [Reasoning variants](#reasoning-models-and-effort-variants) · [Responses API](#responses-api-models) · [Authentication](#authentication) · [Slow proxies](#slow-proxies-litellm_request_timeout_ms) · [Custom headers](#custom-headers-cloudflare-access-api-gateways) · [Split-host discovery](#separate-management-host-and-custom-endpoints) · [Healthy-only](#hiding-unhealthy-deployments-healthyonly) · [Splitting a proxy](#splitting-one-proxy-into-multiple-providers-includemodels--excludemodels) · [Capability flags](#correcting-capability-flags-modelcapabilities) · [Raw model ids](#keeping-raw-model-ids-in-the-picker-formatmodelnames) · [Name templates](#naming-models-per-provider-modelnametemplate) · [Prompt caching](#prompt-caching-modelcompatibility) · [Routing & model aliases](#routing-tags-metadata-and-per-kind-models-opencode-2) · [Health & status](#health-spend-and-status-opencode-2)
+**Jump to:** [Minimal config](#minimal-config-recommended) · [Explicit provider](#explicit-provider-custom-url-or-auth) · [OpenCode 1 (deprecated)](#opencode-11829-deprecated) · [Tuning Engines example](#example-governed-upstream-route-with-tuning-engines) · [Curating models](#overriding-or-curating-individual-models-optional) · [Reasoning variants](#reasoning-models-and-effort-variants) · [Responses API](#responses-api-models) · [Authentication](#authentication) · [Slow proxies](#slow-proxies-litellm_request_timeout_ms) · [Custom headers](#custom-headers-cloudflare-access-api-gateways) · [Split-host discovery](#separate-management-host-and-custom-endpoints) · [Healthy-only](#hiding-unhealthy-deployments-healthyonly) · [Splitting a proxy](#splitting-one-proxy-into-multiple-providers-includemodels--excludemodels) · [Capability flags](#correcting-capability-flags-modelcapabilities) · [Raw model ids](#keeping-raw-model-ids-in-the-picker-formatmodelnames) · [Name templates](#naming-models-per-provider-modelnametemplate) · [Prompt caching](#prompt-caching-modelcompatibility) · [Routing & model aliases](#routing-tags-metadata-and-per-kind-models-opencode-2) · [Health & status](#health-spend-and-status-opencode-2)
 
 ### Settings reference
 
@@ -130,6 +135,8 @@ On OpenCode 2, put plugin settings under `providers.<id>.settings` or plugin `op
 | `modelByKind` | map of `primary` / `compaction` / `title` / `generate` to model alias; none | OpenCode 2 | Rewrites the request model for matching request kinds. |
 | `logResponseCost` | boolean; `false` | OpenCode 2 | Logs LiteLLM's `x-litellm-response-cost` per response. |
 | `statusTool` | boolean; `false` | OpenCode 2 plugin option / `LITELLM_STATUS_TOOL=true` | Registers the opt-in `litellm_status` agent tool. |
+
+> OpenCode 1 support is deprecated. Settings marked **Both** continue to work on V1 in the 1.x line, but new features target OpenCode 2 only.
 
 ### Minimal config (recommended)
 
@@ -177,7 +184,9 @@ That's the whole config — every model in your LiteLLM `model_list` will appear
 An explicit `settings.baseURL` in a LiteLLM provider takes precedence over
 `LITELLM_BASE_URL`. If neither is set, the plugin checks the usual local ports.
 
-### OpenCode 1.18.29+
+### OpenCode 1.18.29+ (deprecated)
+
+> **Deprecated:** OpenCode 1 support is in maintenance-only mode and will be removed in a future major release. Existing installations can keep using the legacy `server()` entrypoint in 1.x, but new features are OpenCode 2 only.
 
 The package also exposes the V1 server entrypoint for older OpenCode 1
 installations. Keep the V1 `plugin` / `provider` configuration shape:
@@ -387,7 +396,7 @@ Precedence when several sources are configured: explicit provider/plugin setting
 
 #### Single sign-on
 
-The **LiteLLM** entry in `/connect` also offers two browser sign-ins. Automatic sign-in uses a temporary `http://127.0.0.1` callback by default. The browser then needs access to the OpenCode server’s loopback listener. The proxy needs an `https` base URL (plain `http` only on a loopback host). On OpenCode 2, OpenCode stores the session as a credential of the integration, refreshes it, and injects it into requests, as it does with a connected key; OpenCode 1 differences are [below](#opencode-1).
+The **LiteLLM** entry in `/connect` also offers two browser sign-ins. Automatic sign-in uses a temporary `http://127.0.0.1` callback by default. The browser then needs access to the OpenCode server’s loopback listener. The proxy needs an `https` base URL (plain `http` only on a loopback host). On OpenCode 2, OpenCode stores the session as a credential of the integration, refreshes it, and injects it into requests, as it does with a connected key; OpenCode 1 differences are [below](#opencode-1-deprecated).
 
 **LiteLLM SSO** signs in through the proxy. Leave **Base URL** empty to use the configured provider's URL, the current sign-in's proxy, or `LITELLM_BASE_URL`. A URL that differs from the configured one is refused, because explicit configuration wins in discovery and the token would go to a proxy that did not issue it. The plugin uses the newest flow the proxy offers:
 
@@ -407,7 +416,7 @@ Disconnecting removes the local credential only; it does not revoke the session 
 
 If a sign-in fails before the browser opens (no proxy URL, a plain `http` URL, an unreachable proxy or identity provider, an invalid OIDC field), OpenCode shows only a generic error, such as "Unknown error" in the Desktop app: OpenCode drops the message of an error a plugin raises at that step. The reason is in OpenCode's log. Errors after the browser step, such as the team list, are shown.
 
-##### OpenCode 1
+##### OpenCode 1 (deprecated)
 
 OpenCode 1 lists the sign-ins under the `litellm` provider, in `/connect`, its Desktop app's providers view, and `opencode auth login`. The answers that can be left out sit behind a choice instead of an empty field, since the Desktop app cannot submit one: the proxy (**Configured or previous proxy** or **Another URL…**), the team, the scopes, and the redirect ports. Without a configured or previous proxy, pick **Another URL…**.
 
@@ -783,7 +792,7 @@ sequenceDiagram
 
 ## 📋 Requirements
 
-- [OpenCode](https://opencode.ai) ≥ 2.0.14 (current 2.x recommended for session hooks, commands and the status tool; tested with 2.6.7), or OpenCode 1.18.29+ for the legacy server entrypoint
+- [OpenCode](https://opencode.ai) ≥ 2.0.14 (current 2.x recommended for session hooks, commands and the status tool; tested with 2.6.7); OpenCode 1.18.29+ legacy server entrypoint is deprecated
 - A running [LiteLLM](https://github.com/BerriAI/litellm) proxy:
   ```bash
   pip install 'litellm[proxy]'
@@ -795,11 +804,11 @@ sequenceDiagram
 
 | LiteLLM version | OpenCode version | Status |
 |---|---|---|
-| ≥ 1.40 | ≥ 2.0.14 or 1.18.29+ | ✅ Supported |
-| 1.30 – 1.39 | ≥ 2.0.14 or 1.18.29+ | ⚠️ Should work (older `/v1/models` schema) |
+| ≥ 1.40 | ≥ 2.0.14, or 1.18.29+ (V1 deprecated) | ✅ Supported |
+| 1.30 – 1.39 | ≥ 2.0.14, or 1.18.29+ (V1 deprecated) | ⚠️ Should work (older `/v1/models` schema) |
 | < 1.30 | any | ❌ Unsupported |
 
-Core discovery and refresh work on OpenCode 2.0.14+; the OpenCode 2 session-hook, command and status-tool features require a host release that provides those plugin APIs (tested with OpenCode 2.6.7).
+Core discovery and refresh work on OpenCode 2.0.14+; the OpenCode 2 session-hook, command and status-tool features require a host release that provides those plugin APIs (tested with OpenCode 2.6.7). OpenCode 1 support is deprecated and will be removed in a future major release.
 
 ## ❓ FAQ
 
