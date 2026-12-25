@@ -25,7 +25,7 @@ Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and reg
 
 <img src="https://raw.githubusercontent.com/yuseferi/opencode-litellm/main/assets/architecture.svg" alt="How opencode-litellm works: OpenCode registers discovered LiteLLM models through the provider API and refreshes its provider registry from a disk cache" width="100%" />
 
-[Quickstart](#-quickstart) · [Configuration](#%EF%B8%8F-configuration) · [How it works](#-how-it-works) · [FAQ](#-faq) · [Contributing](./CONTRIBUTING.md) · [Sponsor](#-sponsor)
+[Quickstart](#-quickstart) · [Features](#-features) · [Configuration](#%EF%B8%8F-configuration) · [How it works](#-how-it-works) · [Requirements](#-requirements) · [FAQ](#-faq) · [Contributing](./CONTRIBUTING.md) · [Sponsor](#-sponsor)
 
 **Enjoying the plugin? [⭐ Star the repo](https://github.com/yuseferi/opencode-litellm)** — stars are how other OpenCode users find it.
 
@@ -34,10 +34,13 @@ Auto-detect a running LiteLLM proxy, pull every model from `/v1/models`, and reg
 > **npm package:** `opencode-plugin-litellm` &nbsp;·&nbsp; **GitHub repo:** `yuseferi/opencode-litellm`
 > The unscoped `opencode-litellm` npm name was already taken by another author.
 
-> **✅ OpenCode V1 + V2 support:** OpenCode **2.0.19** uses native
+> **✅ OpenCode V1 + V2 support:** OpenCode **2.0.14+** uses native
 > `Plugin.define`, provider-registry model discovery, and in-process refresh.
-> OpenCode **1.18.29+** uses the legacy `server()` entrypoint. Both versions
-> are supported by this package.
+> Session-hook features (`routingTags`, response telemetry, `/litellm-*`
+> commands and the `litellm_status` tool) require a current OpenCode 2.x host
+> with those plugin APIs (tested with **2.6.7**). OpenCode **1.18.29+** uses
+> the legacy `server()` entrypoint. Both versions are supported by this
+> package.
 
 ---
 
@@ -90,7 +93,7 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🏷️ **Routing tags & metadata (OpenCode 2)** | `routingTags` and `requestMetadata` attach LiteLLM `x-litellm-tags` and `x-litellm-spend-logs-metadata` headers per request, with `{provider_id}`, `{provider_name}`, `{model}`, `{agent}`, `{session_id}` and `{kind}` placeholders. `modelByKind` aliases the requested model for `title`, `compaction`, `generate` or `primary` requests. |
 | 🧾 **Local response telemetry & retries (OpenCode 2)** | Reads LiteLLM's response cost, fallback, call-id and deployment headers locally in memory — no analytics or telemetry are sent anywhere. Proxy-side fallbacks are logged, `logResponseCost` optionally logs the billed cost, and `Retry-After` on 429/5xx responses is honored by the retry hook. |
 | 🔄 **Manual refresh (OpenCode 2)** | The `/litellm-refresh` command re-discovers every owned provider immediately, bypassing the 5-minute background refresh throttle, and reloads the registry when the inventory changed. |
-| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint), model count, key spend/budget from `/key/info`, and observed response cost/fallback stats since startup. Secrets and API keys are never printed. |
+| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint while withholding sign-in tokens from cross-origin hosts), model count, key spend/budget from `/key/info`, and observed response cost/fallback stats since startup. URL credentials and sensitive query parameters are redacted, and API keys are never printed. |
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s per probe); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | V1 logs go through OpenCode's log API; V2 logs use the V2 plugin host's console logging. |
 | 🤝 **Non-destructive merge** | Only adds models you don't already have configured. Hand-curated entries are preserved verbatim. |
@@ -98,6 +101,32 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🔒 **TypeScript strict** | Strict-mode compiled, fully typed public API. |
 
 ## ⚙️ Configuration
+
+On OpenCode 2, put plugin settings under `providers.<id>.settings` or plugin `options`; on OpenCode 1 they go under `provider.<id>.options`. Most settings work in both locations; OpenCode 2-only features are marked below.
+
+**Jump to:** [Minimal config](#minimal-config-recommended) · [Explicit provider](#explicit-provider-custom-url-or-auth) · [OpenCode 1](#opencode-11829) · [Tuning Engines example](#example-governed-upstream-route-with-tuning-engines) · [Curating models](#overriding-or-curating-individual-models-optional) · [Reasoning variants](#reasoning-models-and-effort-variants) · [Responses API](#responses-api-models) · [Authentication](#authentication) · [Slow proxies](#slow-proxies-litellm_request_timeout_ms) · [Custom headers](#custom-headers-cloudflare-access-api-gateways) · [Split-host discovery](#separate-management-host-and-custom-endpoints) · [Splitting a proxy](#splitting-one-proxy-into-multiple-providers-includemodels--excludemodels) · [Capability flags](#correcting-capability-flags-modelcapabilities) · [Raw model ids](#keeping-raw-model-ids-in-the-picker-formatmodelnames) · [Name templates](#naming-models-per-provider-modelnametemplate) · [Prompt caching](#prompt-caching-modelcompatibility) · [Routing & model aliases](#routing-tags-metadata-and-per-kind-models-opencode-2) · [Health & status](#health-spend-and-status-opencode-2)
+
+### Settings reference
+
+| Setting | Type / default | Scope | What it does |
+|---|---|---|---|
+| `baseURL` | URL; auto-detects `localhost:4000`, `:8000`, `:8080` | Both | Proxy URL. Explicit settings beat the `/connect` dialog, `LITELLM_BASE_URL`, and auto-detection. |
+| `apiKey` | string; connection credential or `LITELLM_API_KEY` / `LITELLM_MASTER_KEY` fallback | Both | Proxy API key. Explicit settings beat saved credentials, which beat environment variables. |
+| `headers` / `customHeaders` | string map; none | Both | Extra headers for every request (`headers` is provider-level; `customHeaders` is the legacy alias). |
+| `managementBaseURL` | URL; `baseURL` | Both | Separate host for `/v1/model/info`; `LITELLM_MANAGEMENT_BASE_URL` fallback. |
+| `modelsEndpoint` | path or absolute URL; `/v1/models` | Both | Override the model-list endpoint; `LITELLM_MODELS_ENDPOINT` fallback. |
+| `modelInfoEndpoint` | path or absolute URL; `/v1/model/info` | Both | Override the model-info endpoint; `LITELLM_MODEL_INFO_ENDPOINT` fallback. |
+| `requestTimeoutMs` | positive integer ms; `15000` | Both | Discovery fetch timeout; `LITELLM_REQUEST_TIMEOUT_MS` fallback; discovery-only. |
+| `includeModels` / `excludeModels` | string[] glob patterns; none | Both | Split one proxy into several providers; `excludeModels` wins; part of cache identity. |
+| `modelCapabilities` | map of per-model boolean flags; none | Both | Force or retract capability flags; part of cache identity. |
+| `formatModelNames` | boolean; `true` | Both | `false` keeps raw LiteLLM ids in the picker; part of cache identity. |
+| `modelNameTemplate` | string; built-in formatting | Both | Template for picker names (`{name}`, `{provider_id}`, `{provider_name}`, …); part of cache identity. |
+| `modelCompatibility` | map of `cacheFormat` overrides (`"anthropic"`, `"alibaba"`, `null`); inferred | OpenCode 2 | Correct prompt-caching compatibility per model. |
+| `routingTags` | string[] or comma-separated string; none | OpenCode 2 | Sends `x-litellm-tags`; supports placeholders; values are percent-encoded. |
+| `requestMetadata` | string map; none | OpenCode 2 | Sends `x-litellm-spend-logs-metadata`; supports placeholders; non-ASCII is `\uXXXX`-escaped. |
+| `modelByKind` | map of `primary` / `compaction` / `title` / `generate` to model alias; none | OpenCode 2 | Rewrites the request model for matching request kinds. |
+| `logResponseCost` | boolean; `false` | OpenCode 2 | Logs LiteLLM's `x-litellm-response-cost` per response. |
+| `statusTool` | boolean; `false` | OpenCode 2 plugin option / `LITELLM_STATUS_TOOL=true` | Registers the opt-in `litellm_status` agent tool. |
 
 ### Minimal config (recommended)
 
@@ -728,7 +757,7 @@ sequenceDiagram
 
 ## 📋 Requirements
 
-- [OpenCode](https://opencode.ai) ≥ 2.0.14, or OpenCode 1.18.29+ for the legacy server entrypoint
+- [OpenCode](https://opencode.ai) ≥ 2.0.14 (current 2.x recommended for session hooks, commands and the status tool; tested with 2.6.7), or OpenCode 1.18.29+ for the legacy server entrypoint
 - A running [LiteLLM](https://github.com/BerriAI/litellm) proxy:
   ```bash
   pip install 'litellm[proxy]'
@@ -744,17 +773,20 @@ sequenceDiagram
 | 1.30 – 1.39 | ≥ 2.0.14 or 1.18.29+ | ⚠️ Should work (older `/v1/models` schema) |
 | < 1.30 | any | ❌ Unsupported |
 
+Core discovery and refresh work on OpenCode 2.0.14+; the OpenCode 2 session-hook, command and status-tool features require a host release that provides those plugin APIs (tested with OpenCode 2.6.7).
+
 ## ❓ FAQ
 
 <details>
 <summary><b>Why doesn't a model appear in OpenCode after I add it to LiteLLM?</b></summary>
 
 Once LiteLLM exposes the model (restart or hot-reload LiteLLM if you edited
-its `config.yaml`), the plugin picks it up automatically. OpenCode 2 refreshes
-the provider registry when a new session triggers a changed inventory; OpenCode
-1 serves the refreshed cache on the next start. To force an immediate refetch,
-delete the cache directory (`~/.cache/opencode-litellm/`, or
-`$XDG_CACHE_HOME/opencode-litellm/`).
+its `config.yaml`), the plugin picks it up automatically. On OpenCode 2, run
+`/litellm-refresh` to force discovery immediately (it logs a per-provider
+outcome); otherwise the provider registry refreshes in the background on a new
+session when the inventory changed. OpenCode 1 serves the refreshed cache on
+the next start. If you still need a hard reset, delete the cache directory
+(`~/.cache/opencode-litellm/`, or `$XDG_CACHE_HOME/opencode-litellm/`).
 </details>
 
 <details>
@@ -889,6 +921,9 @@ src/
 │   ├── model-filter.ts         # includeModels/excludeModels glob filtering
 │   ├── model-capabilities.ts   # per-model capability flag overrides
 │   ├── model-compatibility.ts  # cacheFormat inference and per-model overrides
+│   ├── request-routing.ts      # routing tags/metadata and per-kind model aliasing
+│   ├── response-telemetry.ts   # local cost/fallback stats and Retry-After hints
+│   ├── litellm-status.ts       # readiness probe, /key/info usage and status reports
 │   ├── sso.ts                  # LiteLLM SSO + OIDC sign-in flows
 │   ├── transport.ts            # Responses-API routing (mode: "responses")
 │   └── opencode-auth.ts        # OpenCode 1 auth-store fallback (legacy auth.json)
@@ -896,7 +931,7 @@ src/
     ├── index.ts                # OpenCode 1 server entry and shared discovery logic
     ├── integration.ts          # LiteLLM connect dialog: key + SSO/OIDC methods
     ├── auth.ts                 # OpenCode 1 auth hook (sign-in flows)
-    └── v2.ts                   # OpenCode 2 definition, provider transform, event-driven reload
+    └── v2.ts                   # OpenCode 2 definition, provider transform, hooks, commands and status tool
 
 test/                           # vitest suite for the pure logic and both entrypoints
 ```
