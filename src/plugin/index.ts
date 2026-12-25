@@ -521,15 +521,22 @@ export async function discoverModels(
     modelsResult.status === 'rejected' ? describeError(modelsResult.reason) : undefined
   const modelsEmpty = modelsResult.status === 'fulfilled' && modelsResult.value.length === 0
   const infoEntries = infoResult.status === 'fulfilled' ? infoResult.value : []
+  const healthyFiltered = endpoints.healthyOnly === true
   if (modelsResult.status === 'fulfilled' && !modelsEmpty) {
     discovered = modelsResult.value
-  } else if (infoEntries.length > 0) {
+  } else if (!healthyFiltered && infoEntries.length > 0) {
     // No usable models endpoint: the info response still names every model.
     log(
       'warn',
       `[opencode-litellm] Models endpoint ${modelsError ? `failed (${modelsError})` : 'returned no models'} for provider "${providerId}"; building the model list from the model info endpoint.`,
     )
     discovered = modelsFromInfoEntries(infoEntries)
+  } else if (healthyFiltered) {
+    log(
+      'warn',
+      `[opencode-litellm] No healthy models reported for provider "${providerId}"${modelsError ? ` (${modelsError})` : ''}.`,
+    )
+    return null
   } else {
     log(
       'warn',
@@ -1156,6 +1163,7 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
           'modelByKind',
           'logResponseCost',
           'statusTool',
+          'healthyOnly',
         ] as const) {
           delete actualOptions[key]
         }

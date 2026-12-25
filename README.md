@@ -93,7 +93,8 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🏷️ **Routing tags & metadata (OpenCode 2)** | `routingTags` and `requestMetadata` attach LiteLLM `x-litellm-tags` and `x-litellm-spend-logs-metadata` headers per request, with `{provider_id}`, `{provider_name}`, `{model}`, `{agent}`, `{session_id}` and `{kind}` placeholders. `modelByKind` aliases the requested model for `title`, `compaction`, `generate` or `primary` requests. |
 | 🧾 **Local response telemetry & retries (OpenCode 2)** | Reads LiteLLM's response cost, fallback, call-id and deployment headers locally in memory — no analytics or telemetry are sent anywhere. Proxy-side fallbacks are logged, `logResponseCost` optionally logs the billed cost, and `Retry-After` on 429/5xx responses is honored by the retry hook. |
 | 🔄 **Manual refresh (OpenCode 2)** | The `/litellm-refresh` command re-discovers every owned provider immediately, bypassing the 5-minute background refresh throttle, and reloads the registry when the inventory changed. |
-| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint while withholding sign-in tokens from cross-origin hosts), model count, key spend/budget from `/key/info`, and observed response cost/fallback stats since startup. URL credentials and sensitive query parameters are redacted, and API keys are never printed. |
+| 🩺 **Healthy-model filtering** | `healthyOnly: true` (or `LITELLM_HEALTHY_ONLY=true`) asks LiteLLM for `/v1/models?healthy_only=true`, hiding aliases whose deployments are all unhealthy without falling back to the unfiltered info list. |
+| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint while withholding sign-in tokens from cross-origin hosts), model count, key spend/budget (with remaining budget) from `/key/info`, and observed per-model response cost/fallback stats since startup. URL credentials and sensitive query parameters are redacted, and API keys are never printed. |
 | 🖥️ **TUI status panel (OpenCode 2 CLI)** | The TUI plugin adds **LiteLLM: Show status** (also `/litellm-panel`) with a visible health/spend dialog, plus **LiteLLM: Refresh models**. `/litellm-status` and `/litellm-refresh` also post their results into the session as synthetic messages so they are visible in TUI, Desktop and web clients. |
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s per probe); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | V1 logs go through OpenCode's log API; V2 logs use the V2 plugin host's console logging. |
@@ -105,7 +106,7 @@ keep your main model and route routine subagent work to lower-cost models alread
 
 On OpenCode 2, put plugin settings under `providers.<id>.settings` or plugin `options`; on OpenCode 1 they go under `provider.<id>.options`. Most settings work in both locations; OpenCode 2-only features are marked below.
 
-**Jump to:** [Minimal config](#minimal-config-recommended) · [Explicit provider](#explicit-provider-custom-url-or-auth) · [OpenCode 1](#opencode-11829) · [Tuning Engines example](#example-governed-upstream-route-with-tuning-engines) · [Curating models](#overriding-or-curating-individual-models-optional) · [Reasoning variants](#reasoning-models-and-effort-variants) · [Responses API](#responses-api-models) · [Authentication](#authentication) · [Slow proxies](#slow-proxies-litellm_request_timeout_ms) · [Custom headers](#custom-headers-cloudflare-access-api-gateways) · [Split-host discovery](#separate-management-host-and-custom-endpoints) · [Splitting a proxy](#splitting-one-proxy-into-multiple-providers-includemodels--excludemodels) · [Capability flags](#correcting-capability-flags-modelcapabilities) · [Raw model ids](#keeping-raw-model-ids-in-the-picker-formatmodelnames) · [Name templates](#naming-models-per-provider-modelnametemplate) · [Prompt caching](#prompt-caching-modelcompatibility) · [Routing & model aliases](#routing-tags-metadata-and-per-kind-models-opencode-2) · [Health & status](#health-spend-and-status-opencode-2)
+**Jump to:** [Minimal config](#minimal-config-recommended) · [Explicit provider](#explicit-provider-custom-url-or-auth) · [OpenCode 1](#opencode-11829) · [Tuning Engines example](#example-governed-upstream-route-with-tuning-engines) · [Curating models](#overriding-or-curating-individual-models-optional) · [Reasoning variants](#reasoning-models-and-effort-variants) · [Responses API](#responses-api-models) · [Authentication](#authentication) · [Slow proxies](#slow-proxies-litellm_request_timeout_ms) · [Custom headers](#custom-headers-cloudflare-access-api-gateways) · [Split-host discovery](#separate-management-host-and-custom-endpoints) · [Healthy-only](#hiding-unhealthy-deployments-healthyonly) · [Splitting a proxy](#splitting-one-proxy-into-multiple-providers-includemodels--excludemodels) · [Capability flags](#correcting-capability-flags-modelcapabilities) · [Raw model ids](#keeping-raw-model-ids-in-the-picker-formatmodelnames) · [Name templates](#naming-models-per-provider-modelnametemplate) · [Prompt caching](#prompt-caching-modelcompatibility) · [Routing & model aliases](#routing-tags-metadata-and-per-kind-models-opencode-2) · [Health & status](#health-spend-and-status-opencode-2)
 
 ### Settings reference
 
@@ -118,6 +119,7 @@ On OpenCode 2, put plugin settings under `providers.<id>.settings` or plugin `op
 | `modelsEndpoint` | path or absolute URL; `/v1/models` | Both | Override the model-list endpoint; `LITELLM_MODELS_ENDPOINT` fallback. |
 | `modelInfoEndpoint` | path or absolute URL; `/v1/model/info` | Both | Override the model-info endpoint; `LITELLM_MODEL_INFO_ENDPOINT` fallback. |
 | `requestTimeoutMs` | positive integer ms; `15000` | Both | Discovery fetch timeout; `LITELLM_REQUEST_TIMEOUT_MS` fallback; discovery-only. |
+| `healthyOnly` | boolean; `false` | Both | Requests `/v1/models?healthy_only=true` so deployments with no healthy backing model are hidden; `LITELLM_HEALTHY_ONLY=true` fallback; part of cache identity. |
 | `includeModels` / `excludeModels` | string[] glob patterns; none | Both | Split one proxy into several providers; `excludeModels` wins; part of cache identity. |
 | `modelCapabilities` | map of per-model boolean flags; none | Both | Force or retract capability flags; part of cache identity. |
 | `formatModelNames` | boolean; `true` | Both | `false` keeps raw LiteLLM ids in the picker; part of cache identity. |
@@ -496,6 +498,27 @@ On OpenCode 1, the same keys go under `provider.<id>.options` instead. The three
 - A LiteLLM **sign-in** (SSO/OIDC) token is only sent to the origin that issued it. When `managementBaseURL` — or an absolute `modelInfoEndpoint` — is on a different origin than `baseURL`, the info request goes out without the token: the model list still arrives, but capability metadata from that host does not. An API key (`apiKey` / `LITELLM_API_KEY`) is the operator's own and is still sent to the management host.
 - Changing any of these starts a fresh discovery on the next start.
 
+### Hiding unhealthy deployments (`healthyOnly`)
+
+LiteLLM's models endpoint accepts `healthy_only=true`, which omits model aliases whose backing deployments are all unhealthy (LiteLLM's background health checks). Enable it per provider or globally:
+
+```jsonc
+{
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "http://localhost:4000/v1",
+        "healthyOnly": true
+      }
+    }
+  }
+}
+```
+
+- On OpenCode 1 put `healthyOnly` under `provider.litellm.options`; the env fallback is `LITELLM_HEALTHY_ONLY=true`.
+- It applies to both V1 and V2 discovery and is part of the cache identity, so toggling it starts a fresh discovery. Unlike the normal fallback path, an empty filtered `/v1/models` response is not replaced by the unfiltered `/v1/model/info` list — if no model is healthy, the plugin logs a warning instead of surfacing unhealthy ones.
+- `healthyOnly` is discovery-only and is stripped from outgoing request bodies.
+
 ### Splitting one proxy into multiple providers (`includeModels` / `excludeModels`)
 
 If your LiteLLM catalog mixes naming conventions from different teams or environments (e.g. `prod/*` and `staging/*`), you can point two OpenCode providers at the *same* proxy and have each one surface only its slice:
@@ -690,7 +713,7 @@ OpenCode 2 exposes `session.hook` events with the session, agent, model and requ
 
 ### Health, spend and status (OpenCode 2)
 
-`/litellm-status` logs a summary for every plugin-owned provider: readiness (probed via `GET /health/readiness`, or the configured models endpoint on older proxies without that route), model count, cache age, whether the provider is configured or auto-detected, spend/budget from `GET /key/info` (when a key is available), and response cost/fallback totals observed since the plugin started. Both status probes go only to your configured LiteLLM proxy; `/key/info` is read-only and never prints the key, and failures (e.g. 401) appear as `unavailable` without breaking the rest of the report.
+`/litellm-status` logs a summary for every plugin-owned provider: readiness (probed via `GET /health/readiness`, or the configured models endpoint on older proxies without that route), model count, cache age, whether the provider is configured or auto-detected, spend/budget from `GET /key/info` (when a key is available), and response cost/fallback totals observed since the plugin started. Both status probes go only to your configured LiteLLM proxy; `/key/info` is read-only and never prints the key, and failures (e.g. 401 when using a master key or OAuth token instead of a virtual key) appear as `unavailable` with a hint without breaking the rest of the report. When models have served requests, the observed section also lists the top models by response count with their own cost/fallback totals.
 
 To give the agent the same report inline, opt into the `litellm_status` tool — it is off by default so it adds no tool to other sessions. Its report is returned only to your local OpenCode session; the plugin sends it nowhere else:
 
@@ -908,10 +931,12 @@ cd opencode-litellm
 npm install
 npm run typecheck
 npm test
-npm run smoke   # opt-in live smoke test; requires `opencode` 2.x on PATH
+npm run check-docs       # local Markdown links and heading anchors
+npm run verify-package   # exports + npm pack tarball contents
+npm run smoke            # opt-in live smoke test; requires `opencode` 2.x on PATH
 ```
 
-`npm run smoke` starts a temporary mock LiteLLM proxy and runs the installed OpenCode CLI in an isolated config directory. It verifies discovery, routing headers/metadata, per-kind model aliasing, body sanitization and the `litellm_status` tool end to end; if `opencode` is missing or not 2.x, it skips cleanly.
+`npm run smoke` starts a temporary mock LiteLLM proxy and runs the installed OpenCode CLI in an isolated config directory. It verifies discovery, routing headers/metadata, per-kind model aliasing, body sanitization and the `litellm_status` tool end to end; if `opencode` is missing or not 2.x, it skips cleanly. `check-docs` and `verify-package` run in CI on every PR.
 
 The project is intentionally tiny:
 

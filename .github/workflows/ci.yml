@@ -31,3 +31,9 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Check documentation links
+        run: npm run check-docs
+
+      - name: Verify package contents
+        run: npm run verify-package

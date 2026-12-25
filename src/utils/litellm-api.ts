@@ -76,6 +76,8 @@ export interface DiscoveryEndpoints {
   managementBaseURL?: string
   modelsEndpoint?: string
   modelInfoEndpoint?: string
+  /** Ask LiteLLM's models endpoint to hide deployments with no healthy backing model. */
+  healthyOnly?: boolean
 }
 
 /** Whether a string is a full URL (`https://host/path`) rather than a path. */
@@ -118,6 +120,12 @@ export function readDiscoveryEndpoints(options: Record<string, unknown>): Discov
   if (management) endpoints.managementBaseURL = normalizeBaseURL(management)
   if (models) endpoints.modelsEndpoint = models
   if (info) endpoints.modelInfoEndpoint = info
+  if (
+    options.healthyOnly === true ||
+    process.env.LITELLM_HEALTHY_ONLY === 'true'
+  ) {
+    endpoints.healthyOnly = true
+  }
   return endpoints
 }
 
@@ -125,6 +133,19 @@ export function readDiscoveryEndpoints(options: Record<string, unknown>): Discov
 export function buildAPIURL(baseURL: string, endpoint: string = MODELS_ENDPOINT): string {
   if (isAbsoluteURL(endpoint)) return endpoint.trim()
   return `${normalizeBaseURL(baseURL)}${endpoint}`
+}
+
+/** The model-list URL, including `healthy_only=true` when configured. */
+export function resolveModelsURL(baseURL: string, endpoints: DiscoveryEndpoints = {}): string {
+  const url = buildAPIURL(baseURL, endpoints.modelsEndpoint)
+  if (!endpoints.healthyOnly) return url
+  try {
+    const parsed = new URL(url)
+    parsed.searchParams.set('healthy_only', 'true')
+    return parsed.toString()
+  } catch {
+    return `${url}${url.includes('?') ? '&' : '?'}healthy_only=true`
+  }
 }
 
 function buildHeaders(apiKey?: string, customHeaders?: Record<string, string>): Record<string, string> {
@@ -192,7 +213,7 @@ export async function discoverLiteLLMModels(
   endpoints: DiscoveryEndpoints = {},
   timeoutMs: number = getRequestTimeoutMs(),
 ): Promise<LiteLLMModel[]> {
-  const url = buildAPIURL(baseURL, endpoints.modelsEndpoint)
+  const url = resolveModelsURL(baseURL, endpoints)
   const response = await fetch(url, {
     method: 'GET',
     headers: buildHeaders(apiKey, customHeaders),

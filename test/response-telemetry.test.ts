@@ -85,14 +85,16 @@ describe('LiteLLM response telemetry', () => {
       'litellm',
       { cost: 0.001, callID: 'call-1', modelID: 'dep-1', modelGroup: 'gpt-5' },
       1000,
+      'gpt-5',
     )
     recordResponseTelemetry(
       stats,
       'litellm',
       { cost: 0.002, attemptedFallbacks: 1, fallbackReason: 'rate_limit:model_per_key' },
       2000,
+      'gpt-5',
     )
-    recordResponseTelemetry(stats, 'litellm', {}, 3000)
+    recordResponseTelemetry(stats, 'litellm', {}, 3000, 'claude')
     expect(stats.get('litellm')).toEqual({
       responses: 3,
       fallbacks: 1,
@@ -103,6 +105,17 @@ describe('LiteLLM response telemetry', () => {
       lastModelGroup: 'gpt-5',
       lastFallbackReason: 'rate_limit:model_per_key',
       lastResponseAt: 3000,
+      models: {
+        'gpt-5': {
+          responses: 2,
+          fallbacks: 1,
+          totalCost: 0.003,
+          lastCallID: 'call-1',
+          lastModelID: 'dep-1',
+          lastResponseAt: 2000,
+        },
+        claude: { responses: 1, fallbacks: 0, totalCost: 0, lastResponseAt: 3000 },
+      },
     })
   })
 })

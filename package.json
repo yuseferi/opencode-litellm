@@ -15,7 +15,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "check-docs": "node scripts/check-docs.mjs",
+    "verify-package": "node scripts/verify-package.mjs"
   },
   "keywords": [
     "opencode",

@@ -21,6 +21,16 @@ export interface RetryAfterHint {
   status: number
 }
 
+/** In-memory response telemetry observed for one model since startup. */
+export interface ModelTelemetryStats {
+  responses: number
+  fallbacks: number
+  totalCost: number
+  lastCallID?: string
+  lastModelID?: string
+  lastResponseAt?: number
+}
+
 /** In-memory response telemetry observed for one provider since startup. */
 export interface ProviderTelemetryStats {
   responses: number
@@ -32,6 +42,7 @@ export interface ProviderTelemetryStats {
   lastModelGroup?: string
   lastFallbackReason?: string
   lastResponseAt?: number
+  models: Record<string, ModelTelemetryStats>
 }
 
 /** Fold one response's LiteLLM telemetry into the provider's running stats. */
@@ -40,12 +51,15 @@ export function recordResponseTelemetry(
   providerID: string,
   telemetry: LiteLLMResponseTelemetry,
   now = Date.now(),
+  logicalModelID?: string,
 ): ProviderTelemetryStats {
   let entry = stats.get(providerID)
   if (!entry) {
-    entry = { responses: 0, fallbacks: 0, totalCost: 0 }
+    entry = { responses: 0, fallbacks: 0, totalCost: 0, models: {} }
     stats.set(providerID, entry)
   }
+  const fallback =
+    (telemetry.attemptedFallbacks ?? 0) > 0 || telemetry.fallbackReason !== undefined
   entry.responses += 1
   entry.lastResponseAt = now
   if (telemetry.cost !== undefined) {
@@ -55,12 +69,22 @@ export function recordResponseTelemetry(
   if (telemetry.callID !== undefined) entry.lastCallID = telemetry.callID
   if (telemetry.modelID !== undefined) entry.lastModelID = telemetry.modelID
   if (telemetry.modelGroup !== undefined) entry.lastModelGroup = telemetry.modelGroup
-  if (
-    (telemetry.attemptedFallbacks ?? 0) > 0 ||
-    telemetry.fallbackReason !== undefined
-  ) {
+  if (fallback) {
     entry.fallbacks += 1
     if (telemetry.fallbackReason !== undefined) entry.lastFallbackReason = telemetry.fallbackReason
+  }
+  if (logicalModelID) {
+    let model = entry.models[logicalModelID]
+    if (!model) {
+      model = { responses: 0, fallbacks: 0, totalCost: 0 }
+      entry.models[logicalModelID] = model
+    }
+    model.responses += 1
+    model.lastResponseAt = now
+    if (telemetry.cost !== undefined) model.totalCost += telemetry.cost
+    if (telemetry.callID !== undefined) model.lastCallID = telemetry.callID
+    if (telemetry.modelID !== undefined) model.lastModelID = telemetry.modelID
+    if (fallback) model.fallbacks += 1
   }
   return entry
 }

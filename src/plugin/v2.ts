@@ -522,6 +522,7 @@ const PLUGIN_ONLY_SETTINGS = [
   'modelByKind',
   'logResponseCost',
   'statusTool',
+  'healthyOnly',
 ]
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
@@ -1453,8 +1454,8 @@ function createSessionHooks(
               const source = sources.get(event.model.providerID)
               if (!source) return
               const telemetry = readResponseTelemetry(event.response.headers)
-              recordResponseTelemetry(telemetryStats, source.id, telemetry)
               const modelID = String(event.model.id ?? '')
+              recordResponseTelemetry(telemetryStats, source.id, telemetry, Date.now(), modelID)
               const key = retryKey(
                 String(event.sessionID),
                 source.id,

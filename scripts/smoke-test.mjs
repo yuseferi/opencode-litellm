@@ -375,7 +375,11 @@ try {
     const content = JSON.stringify(toolMessage)
     assert.match(content, /LiteLLM status:/)
     assert.match(content, /healthy \(HTTP 200/)
-    assert.match(content, /spend \$1\.25 \/ budget \$10 \(12\.5% used\)/)
+    assert.match(
+      content,
+      /spend \$1\.25 \/ budget \$10 \(12\.5% used, \$8\.75 remaining\)/,
+    )
+    assert.match(content, /models: mock-model: 2 responses/)
     assert.ok(!content.includes(secret))
   })
   check('final assistant response completes', () => {

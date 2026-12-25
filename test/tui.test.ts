@@ -125,7 +125,9 @@ describe('OpenCode TUI plugin', () => {
     expect(options.message).toContain('LiteLLM status:')
     expect(options.message).toContain('healthy (HTTP 200, db=connected, version=1.42.0')
     expect(options.message).toContain('models: 2;')
-    expect(options.message).toContain('usage: spend $1.25 / budget $10 (12.5% used); key=ci')
+    expect(options.message).toContain(
+      'usage: spend $1.25 / budget $10 (12.5% used, $8.75 remaining); key=ci',
+    )
     expect(options.message).not.toContain('anthropic')
   })
 
