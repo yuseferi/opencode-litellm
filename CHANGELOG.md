@@ -1,3 +1,10 @@
+# [2.3.0](https://github.com/yuseferi/opencode-litellm/compare/v2.2.0...v2.3.0) (2026-12-25)
+
+
+### Features
+
+* **tui:** add saved gateway switching ([#92](https://github.com/yuseferi/opencode-litellm/issues/92)) ([7ef766f](https://github.com/yuseferi/opencode-litellm/commit/7ef766faa0b6c0152abee2297c908b895c304dbd))
+
 # [2.2.0](https://github.com/yuseferi/opencode-litellm/compare/v2.1.0...v2.2.0) (2026-12-25)
 
 
