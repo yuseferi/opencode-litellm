@@ -1,3 +1,10 @@
+# [1.16.0](https://github.com/yuseferi/opencode-litellm/compare/v1.15.0...v1.16.0) (2026-12-25)
+
+
+### Features
+
+* add TUI status, smoke test, health filtering and release checks ([#82](https://github.com/yuseferi/opencode-litellm/issues/82)) ([a8947ee](https://github.com/yuseferi/opencode-litellm/commit/a8947ee47efacd1125af5df0592ee5d115447cd5))
+
 # [1.15.0](https://github.com/yuseferi/opencode-litellm/compare/v1.14.0...v1.15.0) (2026-12-25)
 
 
