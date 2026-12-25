@@ -1,3 +1,13 @@
+# [2.0.0](https://github.com/yuseferi/opencode-litellm/compare/v1.16.0...v2.0.0) (2026-12-25)
+
+
+* feat!: remove deprecated OpenCode 1 support ([#89](https://github.com/yuseferi/opencode-litellm/issues/89)) ([f8cde27](https://github.com/yuseferi/opencode-litellm/commit/f8cde275af3d38e96f8489d3476905ec55b92b01))
+
+
+### BREAKING CHANGES
+
+* version 2.x requires OpenCode 2.x; OpenCode 1 support is removed.
+
 # [1.16.0](https://github.com/yuseferi/opencode-litellm/compare/v1.15.0...v1.16.0) (2026-12-25)
 
 
