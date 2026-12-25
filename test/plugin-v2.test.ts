@@ -5077,6 +5077,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     })
     const commands: any[] = []
     const commandDispose = vi.fn(async () => {})
+    const synthetic = vi.fn(async () => ({}))
     const context = {
       app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
       options: {},
@@ -5095,6 +5096,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
           return { dispose: commandDispose }
         }),
       },
+      session: { synthetic },
       event: { subscribe: () => (async function* () {})() },
     } as unknown as Context
 
@@ -5113,6 +5115,11 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(published.map((model) => model.id)).toContain('new-model')
     const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
     expect(logs).toContain('Manual refresh: litellm=updated')
+    expect(synthetic).toHaveBeenCalledWith({
+      sessionID: 'ses_refresh',
+      text: 'Manual refresh: litellm=updated.',
+      description: 'LiteLLM',
+    })
 
     await cleanup?.()
     expect(commandDispose).toHaveBeenCalledOnce()
@@ -5172,6 +5179,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     const commands: any[] = []
     const toolDispose = vi.fn(async () => {})
     const commandDispose = vi.fn(async () => {})
+    const synthetic = vi.fn(async () => ({}))
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const context = {
       app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
@@ -5189,6 +5197,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
           hooks.push({ name, callback })
           return { dispose: vi.fn(async () => {}) }
         }),
+        synthetic,
       },
       tool: {
         transform: vi.fn(async (callback: (editor: any) => void) => {
@@ -5261,6 +5270,13 @@ describe('OpenCode 2 plugin entrypoint', () => {
     const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
     expect(logs).toContain('LiteLLM status:')
     expect(logs).toContain('usage: spend $1.25 / budget $10 (12.5% used); key=ci')
+    expect(synthetic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionID: 'ses_status',
+        description: 'LiteLLM',
+        text: expect.stringContaining('LiteLLM status:'),
+      }),
+    )
 
     await cleanup?.()
     expect(toolDispose).toHaveBeenCalledOnce()

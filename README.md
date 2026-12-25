@@ -94,6 +94,7 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🧾 **Local response telemetry & retries (OpenCode 2)** | Reads LiteLLM's response cost, fallback, call-id and deployment headers locally in memory — no analytics or telemetry are sent anywhere. Proxy-side fallbacks are logged, `logResponseCost` optionally logs the billed cost, and `Retry-After` on 429/5xx responses is honored by the retry hook. |
 | 🔄 **Manual refresh (OpenCode 2)** | The `/litellm-refresh` command re-discovers every owned provider immediately, bypassing the 5-minute background refresh throttle, and reloads the registry when the inventory changed. |
 | 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint while withholding sign-in tokens from cross-origin hosts), model count, key spend/budget from `/key/info`, and observed response cost/fallback stats since startup. URL credentials and sensitive query parameters are redacted, and API keys are never printed. |
+| 🖥️ **TUI status panel (OpenCode 2 CLI)** | The TUI plugin adds **LiteLLM: Show status** (also `/litellm-panel`) with a visible health/spend dialog, plus **LiteLLM: Refresh models**. `/litellm-status` and `/litellm-refresh` also post their results into the session as synthetic messages so they are visible in TUI, Desktop and web clients. |
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s per probe); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | V1 logs go through OpenCode's log API; V2 logs use the V2 plugin host's console logging. |
 | 🤝 **Non-destructive merge** | Only adds models you don't already have configured. Hand-curated entries are preserved verbatim. |
@@ -709,6 +710,8 @@ To give the agent the same report inline, opt into the `litellm_status` tool —
 
 Or set `LITELLM_STATUS_TOOL=true`. The tool accepts optional `provider` (filter by id), `includeHealth`, and `includeUsage` booleans; probes are capped at 5 s each. The status command and tool are OpenCode 2 only; `statusTool` is stripped from provider request settings on both versions.
 
+The package also exports a TUI part for OpenCode CLI: use the command palette **LiteLLM: Show status** (or type `/litellm-panel`) for a modal status dialog, and **LiteLLM: Refresh models** to trigger `/litellm-refresh` in the current session. The server commands post their outcome as a synthetic session message, so `/litellm-status` and `/litellm-refresh` are visible in the TUI, Desktop and web clients rather than only in host logs.
+
 ## 🔧 How it works
 
 ```mermaid
@@ -905,7 +908,10 @@ cd opencode-litellm
 npm install
 npm run typecheck
 npm test
+npm run smoke   # opt-in live smoke test; requires `opencode` 2.x on PATH
 ```
+
+`npm run smoke` starts a temporary mock LiteLLM proxy and runs the installed OpenCode CLI in an isolated config directory. It verifies discovery, routing headers/metadata, per-kind model aliasing, body sanitization and the `litellm_status` tool end to end; if `opencode` is missing or not 2.x, it skips cleanly.
 
 The project is intentionally tiny:
 
@@ -927,12 +933,14 @@ src/
 │   ├── sso.ts                  # LiteLLM SSO + OIDC sign-in flows
 │   ├── transport.ts            # Responses-API routing (mode: "responses")
 │   └── opencode-auth.ts        # OpenCode 1 auth-store fallback (legacy auth.json)
+├── tui.ts                      # OpenCode TUI status dialog / refresh commands
 └── plugin/
     ├── index.ts                # OpenCode 1 server entry and shared discovery logic
     ├── integration.ts          # LiteLLM connect dialog: key + SSO/OIDC methods
     ├── auth.ts                 # OpenCode 1 auth hook (sign-in flows)
     └── v2.ts                   # OpenCode 2 definition, provider transform, hooks, commands and status tool
 
+scripts/smoke-test.mjs          # opt-in live OpenCode + mock LiteLLM smoke test
 test/                           # vitest suite for the pure logic and both entrypoints
 ```
 

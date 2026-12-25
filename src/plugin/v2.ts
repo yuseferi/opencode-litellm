@@ -1850,9 +1850,23 @@ const definition = Plugin.define({
     }
 
     // /litellm-refresh: force an immediate model refresh for every owned
-    // provider, bypassing the background throttle. /litellm-status: log a
-    // health/spend summary. Purely additive; hosts without the command API
-    // keep working.
+    // provider, bypassing the background throttle. /litellm-status: show a
+    // health/spend summary. Both log and post a synthetic session message so
+    // the result is visible in TUI, Desktop and web clients.
+    const postCommandResult = async (sessionID: string, text: string): Promise<void> => {
+      logInfo(`[opencode-litellm] ${text}`)
+      if (typeof context.session?.synthetic !== 'function') return
+      try {
+        await context.session.synthetic({
+          sessionID: sessionID as never,
+          text,
+          description: 'LiteLLM',
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logInfo(`[opencode-litellm] Could not post the command result to the session: ${message}`)
+      }
+    }
     let commandRegistration: { dispose(): Promise<void> } | undefined
     if (context.command?.transform) {
       try {
@@ -1860,28 +1874,27 @@ const definition = Plugin.define({
           editor.add({
             name: 'litellm-refresh',
             description: 'Refresh LiteLLM models from the configured proxy now',
-            execute: async () => {
+            execute: async (input) => {
               await reconcileAndReload()
               const current = [...sources.values()]
               for (const source of current) source.refreshRequired = true
               const outcomes = await refreshProviderSources(context, current, inFlight)
-              if (current.length === 0) {
-                logInfo('[opencode-litellm] Manual refresh: no LiteLLM providers registered.')
-              } else {
-                const details = current
-                  .map((source) => `${source.id}=${outcomes.get(source.id) ?? 'skipped'}`)
-                  .join(', ')
-                logInfo(`[opencode-litellm] Manual refresh: ${details}.`)
-              }
+              const text =
+                current.length === 0
+                  ? 'Manual refresh: no LiteLLM providers registered.'
+                  : `Manual refresh: ${current
+                      .map((source) => `${source.id}=${outcomes.get(source.id) ?? 'skipped'}`)
+                      .join(', ')}.`
+              await postCommandResult(input.sessionID, text)
             },
           })
           editor.add({
             name: 'litellm-status',
             description: 'Show LiteLLM proxy health, model counts and spend/budget summary',
-            execute: async () => {
+            execute: async (input) => {
               await reconcileAndReload()
               const report = formatStatusReport(await collectStatuses())
-              logInfo(`[opencode-litellm] ${report}`)
+              await postCommandResult(input.sessionID, report)
             },
           })
         })
