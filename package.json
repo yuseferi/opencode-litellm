@@ -42,8 +42,8 @@
     "provenance": true
   },
   "dependencies": {
-    "@opencode-ai/plugin": "^1.14.0",
-    "@opencode/plugin": "^2.0.14"
+    "@opencode-ai/plugin": "^1.19.6",
+    "@opencode/plugin": "^2.6.7"
   },
   "devDependencies": {
     "@semantic-release/changelog": "^7.0.0",

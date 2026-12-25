@@ -117,6 +117,17 @@ async function signInTarget(
   return { providerID, baseURL, headers: target.headers }
 }
 
+/** A short note the host shows while the user completes a sign-in. */
+function signInNotice(methodID: string, authorization: SsoAuthorization): string {
+  if (methodID === OIDC_METHOD_ID) {
+    return "Your identity provider must be trusted by the LiteLLM proxy. The sign-in token is stored in OpenCode's credential store; automatic refresh depends on whether your identity provider issued a refresh token, so reconnect if it expires."
+  }
+  if (authorization.mode === 'code') {
+    return "The pasted token is sent to your LiteLLM proxy; OpenCode stores the generated virtual key when key generation succeeds, or the pasted token otherwise."
+  }
+  return "The sign-in token is stored in OpenCode's credential store and refreshed automatically when the sign-in provider issued a refresh token; reconnect if it expires."
+}
+
 /** Wraps a sign-in for the host, storing the session as an OAuth credential of `methodID`. */
 function toAuthorization(
   authorization: SsoAuthorization,
@@ -132,10 +143,12 @@ function toAuthorization(
     metadata: { ...token.metadata, ...metadata },
   })
   const { url, instructions, expiresAt } = authorization
+  const notice = signInNotice(methodID, authorization)
   if (authorization.mode === 'code') {
     return {
       url,
       instructions,
+      notice,
       expiresAt,
       mode: 'code',
       callback: (code) => authorization.callback(code).then(toCredential),
@@ -144,7 +157,7 @@ function toAuthorization(
   const callback = authorization.callback.then(toCredential)
   // The host awaits it once the attempt is recorded; an earlier rejection must not go unhandled.
   callback.catch(() => {})
-  return { url, instructions, expiresAt, mode: 'auto', callback }
+  return { url, instructions, notice, expiresAt, mode: 'auto', callback }
 }
 
 /**
@@ -346,8 +359,18 @@ export async function readConnectedConfig(
     if (!credential || apiKey === undefined) return undefined
     // OpenCode 2.1 moved the form answers from `configuration` to `metadata`,
     // where sign-ins store theirs too; metadata wins where both hold one.
+    // Newer credential schemas dropped `configuration`, but older hosts (and
+    // persisted credentials from them) still carry it at runtime.
+    const legacyConfiguration =
+      credential.type === 'key'
+        ? (credential as { configuration?: unknown }).configuration
+        : undefined
     const answers: Record<string, unknown> = {
-      ...(credential.type === 'key' ? credential.configuration : undefined),
+      ...(legacyConfiguration &&
+      typeof legacyConfiguration === 'object' &&
+      !Array.isArray(legacyConfiguration)
+        ? legacyConfiguration
+        : undefined),
       ...credential.metadata,
     }
     return {

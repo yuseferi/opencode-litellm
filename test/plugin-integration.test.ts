@@ -898,7 +898,12 @@ describe('connect dialog integration', () => {
     )
 
     const authorization = await sso.authorize({})
-    expect(authorization).toMatchObject({ mode: 'code', url: 'https://llm.example.com/sso/key/generate' })
+    expect(authorization).toMatchObject({
+      mode: 'code',
+      url: 'https://llm.example.com/sso/key/generate',
+      notice:
+        "The pasted token is sent to your LiteLLM proxy; OpenCode stores the generated virtual key when key generation succeeds, or the pasted token otherwise.",
+    })
     const credential = await authorization.callback('example-ui-token')
     expect(credential).toEqual({
       type: 'oauth',

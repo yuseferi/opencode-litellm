@@ -1151,6 +1151,11 @@ export const LiteLLMPlugin: Plugin = async (input: PluginInput) => {
           'modelsEndpoint',
           'modelInfoEndpoint',
           'requestTimeoutMs',
+          'routingTags',
+          'requestMetadata',
+          'modelByKind',
+          'logResponseCost',
+          'statusTool',
         ] as const) {
           delete actualOptions[key]
         }

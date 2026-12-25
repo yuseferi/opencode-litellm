@@ -33,6 +33,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
   let originalLiteLLMBaseURL: string | undefined
   let originalLiteLLMApiKey: string | undefined
   let originalLiteLLMMasterKey: string | undefined
+  let originalLiteLLMStatusTool: string | undefined
   let cacheDirectory: string
   let homeDirectory: string
 
@@ -42,11 +43,13 @@ describe('OpenCode 2 plugin entrypoint', () => {
     originalLiteLLMBaseURL = process.env.LITELLM_BASE_URL
     originalLiteLLMApiKey = process.env.LITELLM_API_KEY
     originalLiteLLMMasterKey = process.env.LITELLM_MASTER_KEY
+    originalLiteLLMStatusTool = process.env.LITELLM_STATUS_TOOL
     // Scrub ambient credentials so a developer/CI shell can't change what
     // these tests exercise; each test opts into the env vars it needs.
     delete process.env.LITELLM_BASE_URL
     delete process.env.LITELLM_API_KEY
     delete process.env.LITELLM_MASTER_KEY
+    delete process.env.LITELLM_STATUS_TOOL
     // Isolate the box auth store: tests must never read the developer's real
     // credentials, and stored-key fingerprints must be deterministic.
     homeDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-home-'))
@@ -61,6 +64,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     restoreEnv('LITELLM_BASE_URL', originalLiteLLMBaseURL)
     restoreEnv('LITELLM_API_KEY', originalLiteLLMApiKey)
     restoreEnv('LITELLM_MASTER_KEY', originalLiteLLMMasterKey)
+    restoreEnv('LITELLM_STATUS_TOOL', originalLiteLLMStatusTool)
     if (cacheDirectory) rmSync(cacheDirectory, { recursive: true, force: true })
     if (homeDirectory) rmSync(homeDirectory, { recursive: true, force: true })
     vi.restoreAllMocks()
@@ -1078,12 +1082,21 @@ describe('OpenCode 2 plugin entrypoint', () => {
 
     const cleanup = await plugin.setup(context)
 
-    // One hook per owned provider, scoped so other providers skip it.
-    expect(hooks).toHaveLength(1)
-    expect(hooks[0]).toMatchObject({
-      name: 'http.request',
-      options: { providerID: 'litellm-team-a' },
-    })
+    // Hooks are scoped so other providers skip them.
+    expect(hooks.map((hook) => hook.name).sort()).toEqual([
+      'http.request',
+      'http.response',
+      'retry',
+    ])
+    expect(hooks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'http.request',
+          options: { providerID: 'litellm-team-a' },
+        }),
+      ]),
+    )
+    const requestHook = hooks.find((hook) => hook.name === 'http.request')!
 
     // OpenCode re-applies config settings after the transform, so the keys
     // reach the request body; the hook must remove only plugin-only keys.
@@ -1102,7 +1115,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         }),
       }),
     }
-    await hooks[0].callback(event)
+    await requestHook.callback(event)
     expect(await event.request.json()).toEqual({
       model: 'gpt-5',
       stream: true,
@@ -1121,7 +1134,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         body: JSON.stringify({ model: 'gpt-5', managementBaseURL: baseURL }),
       }),
     }
-    await hooks[0].callback(mixedCaseEvent)
+    await requestHook.callback(mixedCaseEvent)
     expect(await mixedCaseEvent.request.json()).toEqual({ model: 'gpt-5' })
 
     // Only the media type counts, not its parameters.
@@ -1131,7 +1144,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
       body: JSON.stringify({ managementBaseURL: 'literal text' }),
     })
     const plainTextEvent: RequestEvent = { model: { providerID: 'litellm-team-a' }, request: plainText }
-    await hooks[0].callback(plainTextEvent)
+    await requestHook.callback(plainTextEvent)
     expect(plainTextEvent.request).toBe(plainText)
 
     // Bodies come from JSON.stringify, so re-serializing keeps every other value byte-identical.
@@ -1144,7 +1157,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
         body: JSON.stringify({ ...values, managementBaseURL: baseURL }),
       }),
     }
-    await hooks[0].callback(valuesEvent)
+    await requestHook.callback(valuesEvent)
     expect(await valuesEvent.request.text()).toBe(JSON.stringify(values))
 
     // A clean body is passed through untouched.
@@ -1154,11 +1167,12 @@ describe('OpenCode 2 plugin entrypoint', () => {
       body: JSON.stringify({ model: 'gpt-5' }),
     })
     const cleanEvent: RequestEvent = { model: { providerID: 'litellm-team-a' }, request: clean }
-    await hooks[0].callback(cleanEvent)
+    await requestHook.callback(cleanEvent)
     expect(cleanEvent.request).toBe(clean)
 
     await cleanup?.()
-    expect(disposeHook).toHaveBeenCalledOnce()
+    // Request, response and retry registrations are all disposed.
+    expect(disposeHook).toHaveBeenCalledTimes(3)
   })
 
   it('retries a failed request hook registration on the next session', async () => {
@@ -1224,7 +1238,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     hook.mockImplementation(async () => ({ dispose: vi.fn(async () => {}) }))
     startSession()
     await vi.waitFor(() => expect(hook.mock.calls.length).toBeGreaterThan(failedAttempts))
-    expect(hook).toHaveBeenLastCalledWith('http.request', expect.any(Function), {
+    expect(hook).toHaveBeenCalledWith('http.request', expect.any(Function), {
       providerID: 'litellm',
     })
     await cleanup?.()
@@ -4764,6 +4778,603 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(authorizationHeaders).toContain('Bearer saved-user-key')
     expect(authorizationHeaders).not.toContain('Bearer stale-env-key')
     expect(configuredProvider.settings).not.toHaveProperty('apiKey')
+    await cleanup?.()
+  })
+
+  it('injects routing tags/metadata and aliases models per request kind', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-routing-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44452'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'example-api-key'), {
+      'gpt-5': { name: 'GPT-5' },
+    })
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: {
+        baseURL: `${baseURL}/v1`,
+        apiKey: 'example-api-key',
+        routingTags: ['{provider_id}', 'team-{agent}', 'shared'],
+        requestMetadata: {
+          session: '{session_id}',
+          kind: '{kind}',
+          model: '{model}',
+        },
+        modelByKind: { title: 'gpt-5-mini' },
+      },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    type AnyHook = {
+      name: string
+      callback: (event: any) => unknown
+      options?: { providerID?: string }
+    }
+    const hooks: AnyHook[] = []
+    const disposeHook = vi.fn(async () => {})
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      session: {
+        hook: vi.fn(async (name: string, callback: (event: any) => unknown, options?: any) => {
+          hooks.push({ name, callback, options })
+          return { dispose: disposeHook }
+        }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    const requestHook = hooks.find((hook) => hook.name === 'http.request')!
+    expect(requestHook.options).toEqual({ providerID: 'litellm' })
+
+    const makeEvent = (kind: string) => ({
+      sessionID: 'ses_abc',
+      agent: 'build',
+      kind,
+      model: { providerID: 'litellm', id: 'gpt-5' },
+      request: new Request(`${baseURL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          stream: true,
+          routingTags: ['leak'],
+          requestMetadata: { leak: true },
+          modelByKind: { primary: 'leak' },
+        }),
+      }),
+    })
+
+    const titleEvent = makeEvent('title')
+    await requestHook.callback(titleEvent)
+    expect(titleEvent.request.headers.get('x-litellm-tags')).toBe('litellm,team-build,shared')
+    expect(JSON.parse(titleEvent.request.headers.get('x-litellm-spend-logs-metadata')!)).toEqual({
+      session: 'ses_abc',
+      kind: 'title',
+      model: 'gpt-5',
+    })
+    expect(await titleEvent.request.json()).toEqual({ model: 'gpt-5-mini', stream: true })
+
+    const primaryEvent = makeEvent('primary')
+    await requestHook.callback(primaryEvent)
+    expect(await primaryEvent.request.json()).toEqual({ model: 'gpt-5', stream: true })
+
+    // Other providers are ignored even though the hook is scoped by the host.
+    const otherEvent = makeEvent('title')
+    otherEvent.model.providerID = 'anthropic'
+    await requestHook.callback(otherEvent)
+    expect(await otherEvent.request.json()).toEqual({
+      model: 'gpt-5',
+      stream: true,
+      routingTags: ['leak'],
+      requestMetadata: { leak: true },
+      modelByKind: { primary: 'leak' },
+    })
+
+    await cleanup?.()
+  })
+
+  it('logs LiteLLM fallback/cost telemetry and honors Retry-After on retry', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-telemetry-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44453'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'example-api-key'), {
+      'gpt-5': { name: 'GPT-5' },
+    })
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: {
+        baseURL: `${baseURL}/v1`,
+        apiKey: 'example-api-key',
+        logResponseCost: true,
+      },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    type AnyHook = {
+      name: string
+      callback: (event: any) => unknown
+      options?: { providerID?: string }
+    }
+    const hooks: AnyHook[] = []
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      session: {
+        hook: vi.fn(async (name: string, callback: (event: any) => unknown, options?: any) => {
+          hooks.push({ name, callback, options })
+          return { dispose: vi.fn(async () => {}) }
+        }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const cleanup = await plugin.setup(context)
+    const responseHook = hooks.find((hook) => hook.name === 'http.response')!
+    const retryHook = hooks.find((hook) => hook.name === 'retry')!
+    expect(responseHook.options).toEqual({ providerID: 'litellm' })
+    expect(retryHook.options).toEqual({ providerID: 'litellm' })
+
+    const responseEvent = (status: number, headers: Record<string, string>) => ({
+      sessionID: 'ses_retry',
+      agent: 'build',
+      kind: 'primary',
+      model: { providerID: 'litellm', id: 'gpt-5' },
+      request: new Request(`${baseURL}/v1/chat/completions`, { method: 'POST' }),
+      response: new Response(null, { status, headers }),
+    })
+
+    await responseHook.callback(
+      responseEvent(429, {
+        'retry-after': '2',
+        'x-litellm-response-cost': '0.0012',
+        'x-litellm-attempted-fallbacks': '1',
+        'x-litellm-fallback-reason': 'rate_limit:model_per_key',
+        'x-litellm-call-id': 'call-9',
+        'x-litellm-model-id': 'dep-1',
+        'x-litellm-model-group': 'gpt-5',
+      }),
+    )
+
+    const output = log.mock.calls.map((args) => args.join(' ')).join('\n')
+    expect(output).toContain('LiteLLM served a fallback response for "gpt-5"')
+    expect(output).toContain('reason=rate_limit:model_per_key')
+    expect(output).toContain('call=call-9')
+    expect(output).toContain('LiteLLM request cost $0.0012 for "gpt-5"')
+
+    const retryEvent = {
+      sessionID: 'ses_retry',
+      agent: 'build',
+      model: { providerID: 'litellm', id: 'gpt-5' },
+      error: { type: 'rate_limit', message: '429', status: 429 },
+      attempt: 0,
+      decision: { retry: true, delay: 500 } as
+        | { retry: false }
+        | { retry: true; delay: number },
+    }
+    await retryHook.callback(retryEvent)
+    expect(retryEvent.decision).toEqual({ retry: true, delay: 2000 })
+
+    // An explicit host refusal is preserved even when a matching hint exists.
+    await responseHook.callback(responseEvent(429, { 'retry-after': '2' }))
+    const refusedRetry = {
+      ...retryEvent,
+      decision: { retry: false } as { retry: false } | { retry: true; delay: number },
+    }
+    await retryHook.callback(refusedRetry)
+    expect(refusedRetry.decision).toEqual({ retry: false })
+
+    // A hint only applies to a failure with the same status.
+    await responseHook.callback(responseEvent(429, { 'retry-after': '2' }))
+    const mismatchRetry = {
+      ...retryEvent,
+      error: { type: 'server_error', message: '503', status: 503 },
+      decision: { retry: true, delay: 500 } as
+        | { retry: false }
+        | { retry: true; delay: number },
+    }
+    await retryHook.callback(mismatchRetry)
+    expect(mismatchRetry.decision).toEqual({ retry: true, delay: 500 })
+
+    // A non-retryable status keeps the host's decision, even with a hint.
+    await responseHook.callback(responseEvent(503, { 'retry-after': '2' }))
+    const badRequestRetry = {
+      ...retryEvent,
+      error: { type: 'bad_request', message: '400', status: 400 },
+      decision: { retry: false } as { retry: false } | { retry: true; delay: number },
+    }
+    await retryHook.callback(badRequestRetry)
+    expect(badRequestRetry.decision).toEqual({ retry: false })
+
+    await cleanup?.()
+  })
+
+  it('registers /litellm-refresh and forces discovery on demand', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-refresh-command-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44454'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'example-api-key'), {
+      'old-model': { name: 'Old Model' },
+    })
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/model/info')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'new-model', object: 'model' }] }),
+        { status: 200 },
+      )
+    })
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key' },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    let transformEditor: ((editor: unknown) => void) | undefined
+    const reload = vi.fn(async () => {
+      transformEditor?.(editor as never)
+    })
+    const commands: any[] = []
+    const commandDispose = vi.fn(async () => {})
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transformEditor = transform
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload,
+      },
+      command: {
+        transform: vi.fn(async (callback: (editor: any) => void) => {
+          callback({ add: (definition: unknown) => commands.push(definition) })
+          return { dispose: commandDispose }
+        }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const cleanup = await plugin.setup(context)
+    const refreshCommand = commands.find((command) => command.name === 'litellm-refresh')
+    expect(refreshCommand).toBeDefined()
+    expect(commands.map((command) => command.name)).toContain('litellm-status')
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+
+    await refreshCommand.execute({ sessionID: 'ses_refresh', prompt: { text: '' } })
+
+    expect(globalThis.fetch).toHaveBeenCalled()
+    expect(reload).toHaveBeenCalled()
+    const published = editor.models.set.mock.calls.at(-1)?.[1] as Array<{ id: string }>
+    expect(published.map((model) => model.id)).toContain('new-model')
+    const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
+    expect(logs).toContain('Manual refresh: litellm=updated')
+
+    await cleanup?.()
+    expect(commandDispose).toHaveBeenCalledOnce()
+  })
+
+
+  it('exposes the opt-in litellm_status tool and /litellm-status command', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-status-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44455'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'example-api-key'), {
+      'gpt-5': { name: 'GPT-5' },
+    })
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/health/readiness')) {
+        return new Response(
+          JSON.stringify({ status: 'healthy', db: 'connected', version: '1.42.0' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/key/info')) {
+        return new Response(
+          JSON.stringify({
+            key: 'sk-must-not-appear',
+            info: { spend: 1.25, max_budget: 10, key_alias: 'ci' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(`unexpected ${url}`, { status: 500 })
+    }) as typeof fetch
+
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key' },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    type AnyHook = { name: string; callback: (event: any) => unknown }
+    const hooks: AnyHook[] = []
+    const tools: any[] = []
+    const commands: any[] = []
+    const toolDispose = vi.fn(async () => {})
+    const commandDispose = vi.fn(async () => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
+      options: { statusTool: true },
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      session: {
+        hook: vi.fn(async (name: string, callback: (event: any) => unknown) => {
+          hooks.push({ name, callback })
+          return { dispose: vi.fn(async () => {}) }
+        }),
+      },
+      tool: {
+        transform: vi.fn(async (callback: (editor: any) => void) => {
+          callback({ add: (tool: unknown) => tools.push(tool) })
+          return { dispose: toolDispose }
+        }),
+      },
+      command: {
+        transform: vi.fn(async (callback: (editor: any) => void) => {
+          callback({ add: (command: unknown) => commands.push(command) })
+          return { dispose: commandDispose }
+        }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    const statusTool = tools.find((tool) => tool.name === 'litellm_status')
+    expect(statusTool).toBeDefined()
+    expect(statusTool.description).toContain('LiteLLM proxy health')
+    const statusCommand = commands.find((command) => command.name === 'litellm-status')
+    expect(statusCommand).toBeDefined()
+
+    // Record one response through the telemetry hook so the report includes it.
+    const responseHook = hooks.find((hook) => hook.name === 'http.response')!
+    await responseHook.callback({
+      sessionID: 'ses_status',
+      agent: 'build',
+      kind: 'primary',
+      model: { providerID: 'litellm', id: 'gpt-5' },
+      request: new Request(`${baseURL}/v1/chat/completions`, { method: 'POST' }),
+      response: new Response(null, {
+        status: 200,
+        headers: {
+          'x-litellm-response-cost': '0.0025',
+          'x-litellm-call-id': 'call-77',
+          'x-litellm-model-id': 'dep-1',
+        },
+      }),
+    })
+
+    expect(statusTool.options).toEqual({ codemode: false })
+    const result = await statusTool.execute({ provider: 'litellm' }, {} as never)
+    // Plain text content only: structured metadata hung the host tool runner.
+    expect(result.metadata).toBeUndefined()
+    const report = result.content as string
+    expect(report).toContain('LiteLLM status:')
+    expect(report).toContain(
+      `- litellm (LiteLLM, ${baseURL}): healthy (HTTP 200, db=connected, version=1.42.0`,
+    )
+    expect(report).toContain('models: 1;')
+    expect(report).toContain('usage: spend $1.25 / budget $10 (12.5% used); key=ci')
+    expect(report).toContain(
+      'observed: 1 response, 0 fallbacks, $0.0025 observed cost, last call call-77',
+    )
+    expect(report).not.toContain('sk-must-not-appear')
+
+    // Skipping health/usage makes no network calls and omits both sections.
+    const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length
+    const skipped = await statusTool.execute(
+      { includeHealth: false, includeUsage: false },
+      {} as never,
+    )
+    expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore)
+    const skippedReport = skipped.content as string
+    expect(skippedReport).toContain('health check skipped')
+    expect(skippedReport).not.toContain('usage:')
+
+    await statusCommand.execute({ sessionID: 'ses_status', prompt: { text: '' } })
+    const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
+    expect(logs).toContain('LiteLLM status:')
+    expect(logs).toContain('usage: spend $1.25 / budget $10 (12.5% used); key=ci')
+
+    await cleanup?.()
+    expect(toolDispose).toHaveBeenCalledOnce()
+    expect(commandDispose).toHaveBeenCalledOnce()
+
+    // The status tool stays off without the opt-in option.
+    const toolTransform = vi.fn(async () => ({ dispose: vi.fn(async () => {}) }))
+    const quietContext = {
+      app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      tool: { transform: toolTransform },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+    const quietCleanup = await plugin.setup(quietContext)
+    expect(toolTransform).not.toHaveBeenCalled()
+    await quietCleanup?.()
+  })
+
+
+
+  it('resolves the active connection credential before status probes', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-status-credential-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44456'
+    writeModelCache(buildCacheKey('litellm', baseURL, {}, {}, {}, 'old-key'), {
+      'gpt-5': { name: 'GPT-5' },
+    })
+    const authorization: string[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      authorization.push(new Headers(init?.headers).get('authorization') ?? '')
+      if (url.endsWith('/health/readiness')) {
+        return new Response(JSON.stringify({ status: 'healthy', db: 'connected' }), {
+          status: 200,
+        })
+      }
+      return new Response(JSON.stringify({ info: { spend: 0 } }), { status: 200 })
+    }) as typeof fetch
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1` },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const tools: any[] = []
+    const resolve = vi.fn(async () => ({
+      type: 'key',
+      key: 'old-key',
+      metadata: { baseURL: `${baseURL}/v1` },
+    }))
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.7', channel: 'stable' },
+      options: { statusTool: true },
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      integration: {
+        list: vi.fn(async () => ({ data: [] })),
+        connection: {
+          active: vi.fn(async () => ({ type: 'credential', id: 'conn-1' })),
+          resolve,
+        },
+      },
+      tool: {
+        transform: vi.fn(async (callback: (editor: any) => void) => {
+          callback({ add: (tool: unknown) => tools.push(tool) })
+          return { dispose: vi.fn(async () => {}) }
+        }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const cleanup = await plugin.setup(context)
+    const statusTool = tools.find((tool) => tool.name === 'litellm_status')
+    expect(statusTool).toBeDefined()
+    resolve.mockResolvedValue({
+      type: 'key',
+      key: 'fresh-key',
+      metadata: { baseURL: `${baseURL}/v1` },
+    })
+
+    const result = await statusTool.execute({ provider: 'litellm' }, {} as never)
+    expect(String(result.content)).toContain('healthy')
+    expect(authorization.length).toBeGreaterThanOrEqual(2)
+    expect(authorization.every((value) => value === 'Bearer fresh-key')).toBe(true)
+
     await cleanup?.()
   })
 })
