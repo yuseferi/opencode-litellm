@@ -1,3 +1,10 @@
+# [1.15.0](https://github.com/yuseferi/opencode-litellm/compare/v1.14.0...v1.15.0) (2026-12-25)
+
+
+### Features
+
+* add LiteLLM routing hooks, telemetry, status and refresh ([#80](https://github.com/yuseferi/opencode-litellm/issues/80)) ([2052372](https://github.com/yuseferi/opencode-litellm/commit/20523727008596cad028599c47b11a7b8e69fbaf))
+
 # [1.14.0](https://github.com/yuseferi/opencode-litellm/compare/v1.13.2...v1.14.0) (2026-12-22)
 
 
