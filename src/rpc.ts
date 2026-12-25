@@ -14,6 +14,7 @@ export const LiteLLMRpc = Rpc.define({
           provider: { type: 'string' },
           includeHealth: { type: 'boolean' },
           includeUsage: { type: 'boolean' },
+          includeModelHealth: { type: 'boolean' },
         },
         additionalProperties: false,
       },
@@ -42,6 +43,7 @@ export type LiteLLMRpcClient = {
     provider?: string
     includeHealth?: boolean
     includeUsage?: boolean
+    includeModelHealth?: boolean
   }) => Promise<{ report: string }>
   readonly refresh: (input?: Record<string, never>) => Promise<{ text: string }>
 }

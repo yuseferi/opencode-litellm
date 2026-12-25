@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fetchKeyUsage,
+  fetchModelHealth,
   formatAge,
   formatStatusReport,
   parseKeyUsage,
+  parseModelHealth,
   probeLiteLLMHealth,
+  readIncludeModelHealth,
   redactURL,
 } from '../src/utils/litellm-status'
 
@@ -318,5 +321,133 @@ describe('LiteLLM status helpers', () => {
         },
       ]),
     ).toContain('- secretive (Secretive, https://proxy.example/v1?api_key=%5Bredacted%5D)')
+  })
+
+  it('parses /health deployment health and reads the opt-in flag', () => {
+    expect(readIncludeModelHealth({})).toBe(false)
+    expect(readIncludeModelHealth({ includeModelHealth: true })).toBe(true)
+    process.env.LITELLM_INCLUDE_MODEL_HEALTH = 'true'
+    expect(readIncludeModelHealth({})).toBe(true)
+    delete process.env.LITELLM_INCLUDE_MODEL_HEALTH
+
+    expect(
+      parseModelHealth({
+        healthy_endpoints: [{ model: 'openai/gpt-5', model_id: 'dep-1' }, { junk: true }],
+        unhealthy_endpoints: [
+          {
+            model: 'anthropic/claude',
+            model_id: 'dep-2',
+            error: '401 invalid key',
+            exception_status: 401,
+          },
+        ],
+        healthy_count: 3,
+        unhealthy_count: 1,
+      }),
+    ).toEqual({
+      healthy: [{ model: 'openai/gpt-5', modelId: 'dep-1' }],
+      unhealthy: [
+        {
+          model: 'anthropic/claude',
+          modelId: 'dep-2',
+          error: '401 invalid key',
+          exceptionStatus: 401,
+        },
+      ],
+      healthyCount: 3,
+      unhealthyCount: 1,
+    })
+    expect(parseModelHealth({ error: { message: 'denied' } })).toBeUndefined()
+    expect(parseModelHealth(null)).toBeUndefined()
+  })
+
+  it('fetches /health with auth and degrades on errors', async () => {
+    const calls: Array<{ url: string; authorization: string | null }> = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      calls.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get('authorization'),
+      })
+      return new Response(
+        JSON.stringify({
+          healthy_endpoints: [{ model: 'gpt-5', model_id: 'dep-1' }],
+          unhealthy_endpoints: [],
+        }),
+        { status: 200 },
+      )
+    }) as typeof fetch
+
+    const result = await fetchModelHealth('http://proxy:4000/v1', 'secret-key')
+    expect(result.status).toBe(200)
+    expect(result.health?.healthyCount).toBe(1)
+    expect(calls[0]).toEqual({
+      url: 'http://proxy:4000/health',
+      authorization: 'Bearer secret-key',
+    })
+
+    globalThis.fetch = vi.fn(async () => new Response('no', { status: 403 })) as typeof fetch
+    expect(await fetchModelHealth('http://proxy:4000')).toEqual({
+      status: 403,
+      error: 'HTTP 403',
+    })
+
+    globalThis.fetch = vi.fn(async () => new Response('not-json', { status: 200 })) as typeof fetch
+    expect(await fetchModelHealth('http://proxy:4000')).toEqual({
+      status: 200,
+      error: 'invalid health response',
+    })
+
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError(
+        'Request cannot be constructed from a URL that includes credentials: https://u:p@proxy/v1',
+      )
+    }) as typeof fetch
+    const failed = await fetchModelHealth('http://proxy:4000')
+    expect(failed.error).toContain('https://proxy/v1')
+    expect(failed.error).not.toContain('u:p')
+  })
+
+  it('renders opt-in model health and redacts unhealthy error details', () => {
+    const report = formatStatusReport([
+      {
+        id: 'litellm',
+        name: 'LiteLLM',
+        baseURL: 'http://proxy:4000',
+        modelCount: 2,
+        modelIds: ['gpt-5', 'claude'],
+        fallbackSource: false,
+        health: { healthy: true, status: 200, latencyMs: 5 },
+        usageError: 'no API key available',
+        modelHealth: {
+          healthy: [{ model: 'gpt-5', modelId: 'dep-1' }],
+          unhealthy: [
+            {
+              model: 'anthropic/claude',
+              modelId: 'dep-2',
+              error: 'auth failed https://user:pass@upstream/v1?api_key=abc',
+              exceptionStatus: 401,
+            },
+          ],
+          healthyCount: 1,
+          unhealthyCount: 1,
+        },
+      },
+      {
+        id: 'litellm-b',
+        name: 'LiteLLM B',
+        baseURL: 'http://proxy:4001',
+        modelCount: 1,
+        modelIds: ['gpt-5'],
+        fallbackSource: false,
+        health: { healthy: true, status: 200, latencyMs: 5 },
+        modelHealthError: 'HTTP 403',
+        modelHealthStatus: 403,
+      },
+    ])
+    expect(report).toContain('model health: 1 healthy, 1 unhealthy')
+    expect(report).toContain('dep-2: anthropic/claude, HTTP 401, auth failed https://upstream/v1?api_key=%5Bredacted%5D')
+    expect(report).not.toContain('user:pass')
+    expect(report).not.toContain('api_key=abc')
+    expect(report).toContain('model health: unavailable (HTTP 403; /health may require an admin key)')
   })
 })

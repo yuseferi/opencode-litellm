@@ -61,8 +61,10 @@ import {
 } from '../utils/response-telemetry'
 import {
   fetchKeyUsage,
+  fetchModelHealth,
   formatStatusReport,
   probeLiteLLMHealth,
+  readIncludeModelHealth,
   type ProviderStatusSummary,
 } from '../utils/litellm-status'
 import { LiteLLMRpc } from '../rpc'
@@ -522,6 +524,7 @@ const PLUGIN_ONLY_SETTINGS = [
   'logResponseCost',
   'statusTool',
   'healthyOnly',
+  'includeModelHealth',
 ]
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
@@ -1794,7 +1797,12 @@ const definition = Plugin.define({
 
     const STATUS_TIMEOUT_MS = 5000
     const collectStatuses = async (
-      options: { provider?: string; includeHealth?: boolean; includeUsage?: boolean } = {},
+      options: {
+        provider?: string
+        includeHealth?: boolean
+        includeUsage?: boolean
+        includeModelHealth?: boolean
+      } = {},
     ): Promise<ProviderStatusSummary[]> => {
       const current = [...sources.values()].filter(
         (source) => !options.provider || source.id === options.provider,
@@ -1804,6 +1812,10 @@ const definition = Plugin.define({
       return Promise.all(
         current.map(async (source) => {
           const timeoutMs = Math.min(source.requestTimeoutMs, STATUS_TIMEOUT_MS)
+          const includeModelHealth =
+            options.includeModelHealth !== undefined
+              ? options.includeModelHealth
+              : readIncludeModelHealth(source.settings)
           // Sign-in tokens rotate; resolve the current connection for the
           // probe without changing the source's cache identity.
           let probeKey = source.apiKey
@@ -1816,7 +1828,7 @@ const definition = Plugin.define({
               probeKey = connected.apiKey
             }
           }
-          const [health, usageResult] = await Promise.all([
+          const [health, usageResult, modelHealthResult] = await Promise.all([
             includeHealth
               ? probeLiteLLMHealth(
                   source.baseURL,
@@ -1829,6 +1841,14 @@ const definition = Plugin.define({
               : Promise.resolve(undefined),
             includeUsage
               ? fetchKeyUsage(source.baseURL, probeKey, source.customHeaders, timeoutMs)
+              : Promise.resolve(undefined),
+            includeModelHealth
+              ? fetchModelHealth(
+                  source.baseURL,
+                  probeKey,
+                  source.customHeaders,
+                  Math.min(source.requestTimeoutMs, 30_000),
+                )
               : Promise.resolve(undefined),
           ])
           return {
@@ -1843,6 +1863,10 @@ const definition = Plugin.define({
             usage: usageResult?.usage,
             usageError: usageResult?.usage ? undefined : usageResult?.error,
             usageStatus: usageResult?.status,
+            modelHealth: modelHealthResult?.health,
+            modelHealthError:
+              modelHealthResult && !modelHealthResult.health ? modelHealthResult.error : undefined,
+            modelHealthStatus: modelHealthResult?.status,
             stats: telemetryStats.get(source.id),
           }
         }),
@@ -1924,6 +1948,10 @@ const definition = Plugin.define({
                 typeof request.includeHealth === 'boolean' ? request.includeHealth : undefined,
               includeUsage:
                 typeof request.includeUsage === 'boolean' ? request.includeUsage : undefined,
+              includeModelHealth:
+                typeof request.includeModelHealth === 'boolean'
+                  ? request.includeModelHealth
+                  : undefined,
             })
             return { report: formatStatusReport(statuses) }
           },
@@ -1966,6 +1994,11 @@ const definition = Plugin.define({
                   type: 'boolean',
                   description: 'Read key spend and budget from /key/info (default true).',
                 },
+                includeModelHealth: {
+                  type: 'boolean',
+                  description:
+                    'Query per-deployment health from /health (opt-in; may send real test requests).',
+                },
               },
               additionalProperties: false,
             },
@@ -1985,6 +2018,10 @@ const definition = Plugin.define({
                     : undefined,
                 includeUsage:
                   typeof request.includeUsage === 'boolean' ? request.includeUsage : undefined,
+                includeModelHealth:
+                  typeof request.includeModelHealth === 'boolean'
+                    ? request.includeModelHealth
+                    : undefined,
               })
               const report = formatStatusReport(statuses)
               return { content: report }

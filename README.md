@@ -97,7 +97,7 @@ keep your main model and route routine subagent work to lower-cost models alread
 | 🧾 **Local response telemetry & retries (OpenCode 2)** | Reads LiteLLM's response cost, fallback, call-id and deployment headers locally in memory — no analytics or telemetry are sent anywhere. Proxy-side fallbacks are logged, `logResponseCost` optionally logs the billed cost, and `Retry-After` on 429/5xx responses is honored by the retry hook. |
 | 🔄 **Manual refresh (OpenCode 2)** | The `/litellm-refresh` command re-discovers every owned provider immediately, bypassing the 5-minute background refresh throttle, and reloads the registry when the inventory changed. |
 | 🩺 **Healthy-model filtering** | `healthyOnly: true` (or `LITELLM_HEALTHY_ONLY=true`) asks LiteLLM for `/v1/models?healthy_only=true`, hiding aliases whose deployments are all unhealthy without falling back to the unfiltered info list. |
-| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint while withholding sign-in tokens from cross-origin hosts), model count, key spend/budget (with remaining budget) from `/key/info`, and observed per-model response cost/fallback stats since startup. URL credentials and sensitive query parameters are redacted, and API keys are never printed. |
+| 🩺 **Health & spend status (OpenCode 2)** | `/litellm-status` and the opt-in `litellm_status` tool report each provider's readiness (`/health/readiness`, falling back to the models endpoint while withholding sign-in tokens from cross-origin hosts), model count, key spend/budget (with remaining budget) from `/key/info`, observed per-model response cost/fallback stats, and opt-in per-deployment `/health` details. URL credentials and sensitive query parameters are redacted, and API keys are never printed. |
 | 🖥️ **TUI status panel (OpenCode 2 CLI)** | The TUI plugin adds **LiteLLM: Show status** (also `/litellm-panel`) with a visible health/spend dialog, plus **LiteLLM: Refresh models**. `/litellm-status` and `/litellm-refresh` also post their results into the session as synthetic messages so they are visible in TUI, Desktop and web clients. |
 | ⏱️ **Bounded startup** | Health checks fail fast (3 s per probe); discovery fetches are capped at **15 s** (configurable via `LITELLM_REQUEST_TIMEOUT_MS`) for slow remote proxies. V2 model refresh runs in the background. |
 | 📝 **OpenCode logging** | Logs use the OpenCode 2 plugin host's console logging. |
@@ -133,6 +133,7 @@ Put plugin settings under `providers.<id>.settings` or plugin `options`.
 | `modelByKind` | map of `primary` / `compaction` / `title` / `generate` to model alias; none | OpenCode 2 | Rewrites the request model for matching request kinds. |
 | `logResponseCost` | boolean; `false` | OpenCode 2 | Logs LiteLLM's `x-litellm-response-cost` per response. |
 | `statusTool` | boolean; `false` | OpenCode 2 plugin option / `LITELLM_STATUS_TOOL=true` | Registers the opt-in `litellm_status` agent tool. |
+| `includeModelHealth` | boolean; `false` | OpenCode 2 | Queries LiteLLM `/health` for per-deployment health in status reports (may send real test requests); `LITELLM_INCLUDE_MODEL_HEALTH=true` fallback. |
 
 
 ### Minimal config (recommended)
@@ -657,6 +658,8 @@ OpenCode 2 exposes `session.hook` events with the session, agent, model and requ
 ### Health, spend and status (OpenCode 2)
 
 `/litellm-status` logs a summary for every plugin-owned provider: readiness (probed via `GET /health/readiness`, or the configured models endpoint on older proxies without that route), model count, cache age, whether the provider is configured or auto-detected, spend/budget from `GET /key/info` (when a key is available), and response cost/fallback totals observed since the plugin started. Both status probes go only to your configured LiteLLM proxy; `/key/info` is read-only and never prints the key, and failures (e.g. 401 when using a master key or OAuth token instead of a virtual key) appear as `unavailable` with a hint without breaking the rest of the report. When models have served requests, the observed section also lists the top models by response count with their own cost/fallback totals.
+
+Set `includeModelHealth: true` (or `LITELLM_INCLUDE_MODEL_HEALTH=true`) — or pass `includeModelHealth: true` to the `litellm_status` tool / RPC — to also query LiteLLM `GET /health` and list unhealthy deployments (model id, HTTP status, short redacted error). This is opt-in because `/health` can send a real test request to every deployment unless LiteLLM background health checks are enabled. Errors such as 401/403/404 appear as `model health: unavailable (...)` without breaking the rest of the report; the probe is capped at 30 s.
 
 To give the agent the same report inline, opt into the `litellm_status` tool — it is off by default so it adds no tool to other sessions. Its report is returned only to your local OpenCode session; the plugin sends it nowhere else:
 
