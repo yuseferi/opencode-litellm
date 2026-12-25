@@ -171,6 +171,19 @@ describe('LiteLLM status helpers', () => {
     expect(calls[1].authorization).toBe('Bearer operator-key')
   })
 
+  it('redacts credentials from probe error messages', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError(
+        'Request cannot be constructed from a URL that includes credentials: https://user:pass@proxy.example/v1',
+      )
+    }) as typeof fetch
+
+    const result = await probeLiteLLMHealth('https://proxy.example/v1')
+    expect(result.healthy).toBe(false)
+    expect(result.error).toContain('https://proxy.example/v1')
+    expect(result.error).not.toContain('user:pass')
+  })
+
   it('turns network errors into unhealthy results', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new Error('connection refused')
@@ -257,6 +270,10 @@ describe('LiteLLM status helpers', () => {
             fallbacks: 1,
             totalCost: 0.01,
             lastCallID: 'call-77',
+            models: {
+              'gpt-5': { responses: 2, fallbacks: 1, totalCost: 0.01 },
+              claude: { responses: 1, fallbacks: 0, totalCost: 0.002 },
+            },
           },
         },
         {
@@ -278,7 +295,7 @@ describe('LiteLLM status helpers', () => {
     )
     expect(report).toContain('models: 2; cache: saved 2m ago; source: configured')
     expect(report).toContain(
-      'usage: spend $1.5 / budget $10 (15.0% used); key=ci; resets 2027-01-01T00:00:00Z',
+      'usage: spend $1.5 / budget $10 (15.0% used, $8.5 remaining); key=ci; resets 2027-01-01T00:00:00Z',
     )
     expect(report).toContain(
       'observed: 2 responses, 1 fallback, $0.01 observed cost, last call call-77',
@@ -287,7 +304,7 @@ describe('LiteLLM status helpers', () => {
       '- litellm-team (Team, http://proxy:4000): unhealthy: HTTP 503 (30ms)',
     )
     expect(report).toContain('models: 1; source: auto-detected')
-    expect(report).toContain('usage: unavailable (HTTP 401)')
+    expect(report).toContain('usage: unavailable (HTTP 401; /key/info requires a virtual key)')
     expect(formatStatusReport([])).toBe('No LiteLLM providers are registered.')
     expect(
       formatStatusReport([

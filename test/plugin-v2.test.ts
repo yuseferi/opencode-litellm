@@ -5077,6 +5077,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
     })
     const commands: any[] = []
     const commandDispose = vi.fn(async () => {})
+    const synthetic = vi.fn(async () => ({}))
     const context = {
       app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
       options: {},
@@ -5095,6 +5096,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
           return { dispose: commandDispose }
         }),
       },
+      session: { synthetic },
       event: { subscribe: () => (async function* () {})() },
     } as unknown as Context
 
@@ -5113,6 +5115,12 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(published.map((model) => model.id)).toContain('new-model')
     const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
     expect(logs).toContain('Manual refresh: litellm=updated')
+    expect(synthetic).toHaveBeenCalledWith({
+      sessionID: 'ses_refresh',
+      text: 'Manual refresh: litellm=updated.',
+      description: 'LiteLLM',
+      resume: false,
+    })
 
     await cleanup?.()
     expect(commandDispose).toHaveBeenCalledOnce()
@@ -5172,6 +5180,9 @@ describe('OpenCode 2 plugin entrypoint', () => {
     const commands: any[] = []
     const toolDispose = vi.fn(async () => {})
     const commandDispose = vi.fn(async () => {})
+    const synthetic = vi.fn(async () => ({}))
+    const rpcHandlers: Record<string, any> = {}
+    const rpcDispose = vi.fn(async () => {})
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const context = {
       app: { name: 'OpenCode', version: '2.6.4', channel: 'stable' },
@@ -5189,6 +5200,7 @@ describe('OpenCode 2 plugin entrypoint', () => {
           hooks.push({ name, callback })
           return { dispose: vi.fn(async () => {}) }
         }),
+        synthetic,
       },
       tool: {
         transform: vi.fn(async (callback: (editor: any) => void) => {
@@ -5200,6 +5212,12 @@ describe('OpenCode 2 plugin entrypoint', () => {
         transform: vi.fn(async (callback: (editor: any) => void) => {
           callback({ add: (command: unknown) => commands.push(command) })
           return { dispose: commandDispose }
+        }),
+      },
+      rpc: {
+        register: vi.fn(async (_definition: unknown, handlers: Record<string, any>) => {
+          Object.assign(rpcHandlers, handlers)
+          return { dispose: rpcDispose }
         }),
       },
       event: { subscribe: () => (async function* () {})() },
@@ -5240,10 +5258,13 @@ describe('OpenCode 2 plugin entrypoint', () => {
       `- litellm (LiteLLM, ${baseURL}): healthy (HTTP 200, db=connected, version=1.42.0`,
     )
     expect(report).toContain('models: 1;')
-    expect(report).toContain('usage: spend $1.25 / budget $10 (12.5% used); key=ci')
+    expect(report).toContain(
+      'usage: spend $1.25 / budget $10 (12.5% used, $8.75 remaining); key=ci',
+    )
     expect(report).toContain(
       'observed: 1 response, 0 fallbacks, $0.0025 observed cost, last call call-77',
     )
+    expect(report).toContain('models: gpt-5: 1 response, $0.0025')
     expect(report).not.toContain('sk-must-not-appear')
 
     // Skipping health/usage makes no network calls and omits both sections.
@@ -5260,11 +5281,26 @@ describe('OpenCode 2 plugin entrypoint', () => {
     await statusCommand.execute({ sessionID: 'ses_status', prompt: { text: '' } })
     const logs = log.mock.calls.map((args) => args.join(' ')).join('\n')
     expect(logs).toContain('LiteLLM status:')
-    expect(logs).toContain('usage: spend $1.25 / budget $10 (12.5% used); key=ci')
+    expect(logs).toContain(
+      'usage: spend $1.25 / budget $10 (12.5% used, $8.75 remaining); key=ci',
+    )
+    expect(synthetic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionID: 'ses_status',
+        description: 'LiteLLM',
+        resume: false,
+        text: expect.stringContaining('LiteLLM status:'),
+      }),
+    )
+
+    const rpcReport = await rpcHandlers.status({ provider: 'litellm' })
+    expect(rpcReport.report).toContain('LiteLLM status:')
+    expect(rpcReport.report).toContain('usage: spend $1.25 / budget $10')
 
     await cleanup?.()
     expect(toolDispose).toHaveBeenCalledOnce()
     expect(commandDispose).toHaveBeenCalledOnce()
+    expect(rpcDispose).toHaveBeenCalledOnce()
 
     // The status tool stays off without the opt-in option.
     const toolTransform = vi.fn(async () => ({ dispose: vi.fn(async () => {}) }))
@@ -5375,6 +5411,68 @@ describe('OpenCode 2 plugin entrypoint', () => {
     expect(authorization.length).toBeGreaterThanOrEqual(2)
     expect(authorization.every((value) => value === 'Bearer fresh-key')).toBe(true)
 
+    await cleanup?.()
+  })
+
+
+  it('passes healthyOnly through to model discovery', async () => {
+    cacheDirectory = mkdtempSync(join(tmpdir(), 'opencode-litellm-healthy-only-'))
+    process.env.XDG_CACHE_HOME = cacheDirectory
+    const baseURL = 'http://127.0.0.1:44457'
+    const requested: string[] = []
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      requested.push(url)
+      if (url.endsWith('/v1/model/info')) {
+        return new Response(
+          JSON.stringify({
+            data: [{ model_name: 'gpt-5', model_info: { key: 'gpt-5', mode: 'chat' } }],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'gpt-5', object: 'model' }] }), {
+        status: 200,
+      })
+    }) as typeof fetch
+    const configuredProvider = {
+      id: 'litellm',
+      name: 'LiteLLM',
+      activation: 'enabled',
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${baseURL}/v1`, apiKey: 'example-api-key', healthyOnly: true },
+      headers: {},
+    }
+    const configuredRecord = {
+      provider: configuredProvider,
+      models: new Map<string, Record<string, unknown>>(),
+    }
+    const editor = {
+      list: () => [configuredRecord],
+      get: () => configuredRecord,
+      add: vi.fn(),
+      update: vi.fn((_id, update) => update(configuredProvider)),
+      remove: vi.fn(),
+      models: { set: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    }
+    const context = {
+      app: { name: 'OpenCode', version: '2.6.7', channel: 'stable' },
+      options: {},
+      provider: {
+        list: vi.fn(async () => ({ data: [configuredProvider] })),
+        transform: vi.fn(async (transform: (editor: unknown) => void) => {
+          transform(editor as never)
+          return { dispose: vi.fn(async () => {}) }
+        }),
+        reload: vi.fn(async () => {}),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as unknown as Context
+
+    const cleanup = await plugin.setup(context)
+    expect(requested).toContain(`${baseURL}/v1/models?healthy_only=true`)
+    const published = editor.models.set.mock.calls.at(-1)?.[1] as Array<{ id: string }>
+    expect(published.map((model) => model.id)).toEqual(['gpt-5'])
     await cleanup?.()
   })
 })

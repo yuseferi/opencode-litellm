@@ -86,12 +86,16 @@ function requestHeaders(
   return headers
 }
 
+function redactURLsInText(text: string): string {
+  return text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>]+/gi, (url) => redactURL(url))
+}
+
 function errorName(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timeout'
-    return error.message || error.name
+    return redactURLsInText(error.message || error.name)
   }
-  return String(error)
+  return redactURLsInText(String(error))
 }
 
 /**
@@ -282,14 +286,20 @@ function formatHealth(health: HealthProbeResult): string {
 function formatUsage(summary: ProviderStatusSummary): string | undefined {
   const usage = summary.usage
   if (!usage) {
-    return summary.usageError ? `unavailable (${summary.usageError})` : undefined
+    if (!summary.usageError) return undefined
+    const statusNote =
+      summary.usageStatus === 401 || summary.usageStatus === 403 || summary.usageStatus === 404
+        ? '; /key/info requires a virtual key'
+        : ''
+    return `unavailable (${summary.usageError}${statusNote})`
   }
   const parts: string[] = []
   const spend = usage.spend ?? 0
   if (usage.maxBudget !== undefined && usage.maxBudget > 0) {
     const percent = ((spend / usage.maxBudget) * 100).toFixed(1)
+    const remaining = Math.max(0, usage.maxBudget - spend)
     parts.push(
-      `spend ${formatUSD(spend)} / budget ${formatUSD(usage.maxBudget)} (${percent}% used)`,
+      `spend ${formatUSD(spend)} / budget ${formatUSD(usage.maxBudget)} (${percent}% used, ${formatUSD(remaining)} remaining)`,
     )
   } else if (usage.spend !== undefined) {
     parts.push(`spend ${formatUSD(usage.spend)} (no budget cap)`)
@@ -352,6 +362,18 @@ export function formatStatusReport(summaries: ProviderStatusSummary[], now = Dat
       ]
       if (stats.lastCallID) observed.push(`last call ${stats.lastCallID}`)
       lines.push(`  observed: ${observed.join(', ')}`)
+      const models = Object.entries(stats.models ?? {})
+      if (models.length > 0) {
+        const top = models
+          .sort((a, b) => b[1].responses - a[1].responses || a[0].localeCompare(b[0]))
+          .slice(0, 5)
+        const details = top.map(([id, model]) => {
+          const fallbacks = model.fallbacks > 0 ? `, ${model.fallbacks} fallback${model.fallbacks === 1 ? '' : 's'}` : ''
+          return `${id}: ${model.responses} response${model.responses === 1 ? '' : 's'}${fallbacks}, ${formatUSD(model.totalCost)}`
+        })
+        if (models.length > top.length) details.push(`+${models.length - top.length} more`)
+        lines.push(`  models: ${details.join('; ')}`)
+      }
     }
   }
   return lines.join('\n')

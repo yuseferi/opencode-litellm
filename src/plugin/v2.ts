@@ -67,6 +67,7 @@ import {
   probeLiteLLMHealth,
   type ProviderStatusSummary,
 } from '../utils/litellm-status'
+import { LiteLLMRpc } from '../rpc'
 
 const CHAT_PROVIDER_ID = 'litellm'
 const OPENAI_COMPATIBLE_PACKAGE = '@opencode/ai/providers/openai-compatible'
@@ -522,6 +523,7 @@ const PLUGIN_ONLY_SETTINGS = [
   'modelByKind',
   'logResponseCost',
   'statusTool',
+  'healthyOnly',
 ]
 function runtimeSettings(source: ProviderSource): Record<string, unknown> {
   const settings = { ...source.settings }
@@ -1453,8 +1455,8 @@ function createSessionHooks(
               const source = sources.get(event.model.providerID)
               if (!source) return
               const telemetry = readResponseTelemetry(event.response.headers)
-              recordResponseTelemetry(telemetryStats, source.id, telemetry)
               const modelID = String(event.model.id ?? '')
+              recordResponseTelemetry(telemetryStats, source.id, telemetry, Date.now(), modelID)
               const key = retryKey(
                 String(event.sessionID),
                 source.id,
@@ -1850,9 +1852,36 @@ const definition = Plugin.define({
     }
 
     // /litellm-refresh: force an immediate model refresh for every owned
-    // provider, bypassing the background throttle. /litellm-status: log a
-    // health/spend summary. Purely additive; hosts without the command API
-    // keep working.
+    // provider, bypassing the background throttle. /litellm-status: show a
+    // health/spend summary. Both log and post a synthetic session message so
+    // the result is visible in TUI, Desktop and web clients.
+    const postCommandResult = async (sessionID: string, text: string): Promise<void> => {
+      logInfo(`[opencode-litellm] ${text}`)
+      if (typeof context.session?.synthetic !== 'function') return
+      try {
+        await context.session.synthetic({
+          sessionID: sessionID as never,
+          text,
+          description: 'LiteLLM',
+          // Display only: never start a model turn from command feedback.
+          resume: false,
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logInfo(`[opencode-litellm] Could not post the command result to the session: ${message}`)
+      }
+    }
+    const runManualRefresh = async (): Promise<string> => {
+      await reconcileAndReload()
+      const current = [...sources.values()]
+      for (const source of current) source.refreshRequired = true
+      const outcomes = await refreshProviderSources(context, current, inFlight)
+      return current.length === 0
+        ? 'Manual refresh: no LiteLLM providers registered.'
+        : `Manual refresh: ${current
+            .map((source) => `${source.id}=${outcomes.get(source.id) ?? 'skipped'}`)
+            .join(', ')}.`
+    }
     let commandRegistration: { dispose(): Promise<void> } | undefined
     if (context.command?.transform) {
       try {
@@ -1860,34 +1889,51 @@ const definition = Plugin.define({
           editor.add({
             name: 'litellm-refresh',
             description: 'Refresh LiteLLM models from the configured proxy now',
-            execute: async () => {
-              await reconcileAndReload()
-              const current = [...sources.values()]
-              for (const source of current) source.refreshRequired = true
-              const outcomes = await refreshProviderSources(context, current, inFlight)
-              if (current.length === 0) {
-                logInfo('[opencode-litellm] Manual refresh: no LiteLLM providers registered.')
-              } else {
-                const details = current
-                  .map((source) => `${source.id}=${outcomes.get(source.id) ?? 'skipped'}`)
-                  .join(', ')
-                logInfo(`[opencode-litellm] Manual refresh: ${details}.`)
-              }
+            execute: async (input) => {
+              await postCommandResult(input.sessionID, await runManualRefresh())
             },
           })
           editor.add({
             name: 'litellm-status',
             description: 'Show LiteLLM proxy health, model counts and spend/budget summary',
-            execute: async () => {
+            execute: async (input) => {
               await reconcileAndReload()
               const report = formatStatusReport(await collectStatuses())
-              logInfo(`[opencode-litellm] ${report}`)
+              await postCommandResult(input.sessionID, report)
             },
           })
         })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         logInfo(`[opencode-litellm] Could not register the LiteLLM commands: ${message}`)
+      }
+    }
+
+    // RPC lets the TUI part fetch the authoritative server report (including
+    // connection-managed credentials and telemetry stats) and trigger refresh.
+    let rpcRegistration: { dispose(): Promise<void> } | undefined
+    if (context.rpc?.register) {
+      try {
+        rpcRegistration = await context.rpc.register(LiteLLMRpc, {
+          status: async (input) => {
+            const request = asRecord(input)
+            const statuses = await collectStatuses({
+              provider:
+                typeof request.provider === 'string' && request.provider.trim()
+                  ? request.provider.trim()
+                  : undefined,
+              includeHealth:
+                typeof request.includeHealth === 'boolean' ? request.includeHealth : undefined,
+              includeUsage:
+                typeof request.includeUsage === 'boolean' ? request.includeUsage : undefined,
+            })
+            return { report: formatStatusReport(statuses) }
+          },
+          refresh: async () => ({ text: await runManualRefresh() }),
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logInfo(`[opencode-litellm] Could not register the status RPC: ${message}`)
       }
     }
 
@@ -2051,6 +2097,7 @@ const definition = Plugin.define({
       await providerRegistration.dispose()
       await sessionHooks.dispose()
       await commandRegistration?.dispose()
+      await rpcRegistration?.dispose()
       await toolRegistration?.dispose()
       await integrationRegistration?.dispose()
     }

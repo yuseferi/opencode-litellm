@@ -11,6 +11,7 @@ import {
   normalizeBaseURL,
   readDiscoveryEndpoints,
   readRequestTimeoutMs,
+  resolveModelsURL,
 } from '../src/utils/litellm-api'
 
 // The alias map is what these tests assert on; read it the same way discovery
@@ -26,6 +27,7 @@ const ENDPOINT_ENVS = [
   'LITELLM_MANAGEMENT_BASE_URL',
   'LITELLM_MODELS_ENDPOINT',
   'LITELLM_MODEL_INFO_ENDPOINT',
+  'LITELLM_HEALTHY_ONLY',
 ]
 
 afterEach(() => {
@@ -486,6 +488,29 @@ describe('readDiscoveryEndpoints', () => {
     expect(readDiscoveryEndpoints({ modelsEndpoint: 'https://catalog.example.com/v1/models' }))
       .toEqual({ modelsEndpoint: 'https://catalog.example.com/v1/models' })
   })
+
+  it('reads healthyOnly from settings or the environment', () => {
+    expect(readDiscoveryEndpoints({ healthyOnly: true })).toEqual({ healthyOnly: true })
+    expect(readDiscoveryEndpoints({ healthyOnly: false })).toEqual({})
+    process.env.LITELLM_HEALTHY_ONLY = 'true'
+    expect(readDiscoveryEndpoints({})).toEqual({ healthyOnly: true })
+    expect(readDiscoveryEndpoints({ healthyOnly: false })).toEqual({ healthyOnly: true })
+  })
+
+  it('adds the healthy_only query parameter only when enabled', () => {
+    expect(resolveModelsURL('https://llm.example.com/v1')).toBe(
+      'https://llm.example.com/v1/models',
+    )
+    expect(resolveModelsURL('https://llm.example.com/v1', { healthyOnly: true })).toBe(
+      'https://llm.example.com/v1/models?healthy_only=true',
+    )
+    expect(
+      resolveModelsURL('https://llm.example.com/v1', {
+        modelsEndpoint: '/custom/models?team=core',
+        healthyOnly: true,
+      }),
+    ).toBe('https://llm.example.com/custom/models?team=core&healthy_only=true')
+  })
 })
 
 describe('configurable discovery endpoints', () => {
@@ -531,6 +556,22 @@ describe('configurable discovery endpoints', () => {
     const fetchMock = stubFetch({ 'https://llm.example.com/v1/model/info': info })
     await modelInfo('https://llm.example.com', 'key')
     expect(fetchMock).toHaveBeenCalledWith('https://llm.example.com/v1/model/info', expect.anything())
+  })
+
+  it('appends healthy_only to the models discovery request', async () => {
+    const fetchMock = stubFetch({
+      'https://llm.example.com/v1/models?healthy_only=true': {
+        data: [{ id: 'gpt-5', object: 'model' }],
+      },
+    })
+    const models = await discoverLiteLLMModels('https://llm.example.com', 'key', undefined, {
+      healthyOnly: true,
+    })
+    expect(models.map((model) => model.id)).toEqual(['gpt-5'])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://llm.example.com/v1/models?healthy_only=true',
+      expect.anything(),
+    )
   })
 
   it('health falls back to the info endpoint on the management host', async () => {
